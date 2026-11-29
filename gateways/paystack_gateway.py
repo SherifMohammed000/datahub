@@ -42,7 +42,7 @@ class PaystackPaymentGateway(BasePaymentGateway):
         amount_pesewas = int(round(amount_ghs * 100))
         # Synthesize an email since Paystack requires email field
         clean_phone = customer_phone.replace("+", "").strip()
-        email = f"customer_{clean_phone}@datahubgh.com"
+        email = f"customer_{clean_phone}@mashahub.com"
 
         payload = {
             "reference": order_reference,

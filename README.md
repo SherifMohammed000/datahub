@@ -1,4 +1,4 @@
-# DataHub Ghana — Mobile-First Data Bundle Reselling Platform
+# MashaHub — Mobile-First Ghana Data Bundle Platform
 
 A production-ready, mobile-first data bundle reselling platform for Ghana built with **Python Flask**, **SQLite (PostgreSQL-ready with SQLAlchemy)**, **HTML5 + Tailwind CSS**, and **minimal vanilla JavaScript**.
 
@@ -81,7 +81,7 @@ Default `.env` settings come pre-configured for local testing using SQLite, Mock
 ```bash
 python seeds.py
 ```
-This automatically sets up `datahub.db` and populates MTN Ghana, Telecel Ghana, and AT bundles.
+This automatically sets up `mashahub.db` and populates MTN Ghana, Telecel Ghana, and AT bundles.
 
 ### 5. Run the Application
 ```bash
@@ -104,7 +104,7 @@ The database layer is built using SQLAlchemy ORM with portable types. Switching 
    ```
 2. Update `DATABASE_URL` in your `.env` file:
    ```ini
-   DATABASE_URL=postgresql://username:password@localhost:5432/datahub_ghana
+   DATABASE_URL=postgresql://username:password@localhost:5432/mashahub_ghana
    ```
    *Note: If hosted on Heroku, Render, or Railway, URLs starting with `postgres://` are automatically normalized to `postgresql://` in `config.py`.*
 

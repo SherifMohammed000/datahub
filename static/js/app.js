@@ -1,5 +1,5 @@
 /**
- * DataHub Ghana - Minimal Vanilla JS Client
+ * MashaHub Ghana - Minimal Vanilla JS Client
  * Handles dynamic bundle loading, smart Ghana prefix detection,
  * and seamless mobile checkout.
  */

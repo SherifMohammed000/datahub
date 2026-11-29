@@ -8,7 +8,7 @@ from providers import get_provider
 from gateways import get_gateway
 
 
-class TestGhanaDataHub(unittest.TestCase):
+class TestGhanaMashaHub(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         class TestConfig:
@@ -18,7 +18,7 @@ class TestGhanaDataHub(unittest.TestCase):
             SQLALCHEMY_TRACK_MODIFICATIONS = False
             DATA_PROVIDER = "mock"
             PAYMENT_GATEWAY = "mock"
-            BRAND_NAME = "DataHub Ghana Test"
+            BRAND_NAME = "MashaHub Test"
 
         cls.app = create_app(TestConfig)
         cls.client = cls.app.test_client()

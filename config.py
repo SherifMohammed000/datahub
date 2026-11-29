@@ -11,7 +11,7 @@ class Config:
     
     # Database config: default to SQLite in the base directory
     # Automatically fixes 'postgres://' URI scheme for SQLAlchemy 1.4+ compatibility
-    db_url = os.getenv("DATABASE_URL", f"sqlite:///{BASE_DIR / 'datahub.db'}")
+    db_url = os.getenv("DATABASE_URL", f"sqlite:///{BASE_DIR / 'mashahub.db'}")
     if db_url.startswith("postgres://"):
         db_url = db_url.replace("postgres://", "postgresql://", 1)
     
@@ -40,5 +40,5 @@ class Config:
     GENERIC_PROVIDER_API_KEY = os.getenv("GENERIC_PROVIDER_API_KEY", "")
 
     # Branding
-    BRAND_NAME = os.getenv("BRAND_NAME", "DataHub Ghana")
+    BRAND_NAME = os.getenv("BRAND_NAME", "MashaHub")
     BRAND_PHONE_SUPPORT = os.getenv("BRAND_PHONE_SUPPORT", "+233540000000")
