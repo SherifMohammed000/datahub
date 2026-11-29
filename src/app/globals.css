@@ -1,0 +1,55 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --mtn-yellow: #FFCC00;
+  --telecel-red: #E60000;
+  --at-blue: #005696;
+}
+
+html {
+  -webkit-tap-highlight-color: transparent;
+  scroll-behavior: smooth;
+  touch-action: manipulation;
+}
+
+/* Ensure mobile form fields do not cause iOS auto-zoom */
+input, select, textarea {
+  font-size: 16px !important;
+}
+
+/* Network Tab Buttons Active States */
+.network-tab-mtn.active {
+  background-color: #FFCC00 !important;
+  color: #111827 !important;
+  border-color: #E5B800 !important;
+  box-shadow: 0 4px 14px 0 rgba(255, 204, 0, 0.45);
+}
+
+.network-tab-telecel.active {
+  background-color: #E60000 !important;
+  color: #FFFFFF !important;
+  border-color: #B80000 !important;
+  box-shadow: 0 4px 14px 0 rgba(230, 0, 0, 0.45);
+}
+
+.network-tab-at.active {
+  background-color: #005696 !important;
+  color: #FFFFFF !important;
+  border-color: #003F6E !important;
+  box-shadow: 0 4px 14px 0 rgba(0, 86, 150, 0.45);
+}
+
+/* Bundle selection cards */
+.bundle-card {
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  min-height: 48px;
+}
+
+.bundle-card.selected {
+  border-color: #2563EB;
+  background-color: #EFF6FF;
+  transform: translateY(-2px);
+  box-shadow: 0 8px 20px -4px rgba(37, 99, 235, 0.25);
+}

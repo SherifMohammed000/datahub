@@ -1,195 +1,325 @@
-# MashaHub — Mobile-First Ghana Data Bundle Platform
+# MashaHub Ghana — Mobile-First Data Bundle Reselling Platform
 
-A production-ready, mobile-first data bundle reselling platform for Ghana built with **Python Flask**, **SQLite (PostgreSQL-ready with SQLAlchemy)**, **HTML5 + Tailwind CSS**, and **minimal vanilla JavaScript**.
+A modern, mobile-first data bundle reselling platform for Ghana built entirely with **Next.js (App Router)**, **TypeScript**, **Tailwind CSS**, and **PostgreSQL via Prisma** (100% JavaScript/TypeScript — zero Python). Ready to deploy directly to Vercel with zero extra configuration.
 
-Supports the three major Ghanaian telecommunication networks:
+Supports Ghana's three primary telecommunication networks:
 - **MTN Ghana** (🟡 Brand Yellow)
 - **Telecel Ghana** (🔴 Brand Red - formerly Vodafone)
 - **AT Ghana** (🔵 Brand Blue - AirtelTigo)
 
-Both **Data Fulfillment Providers** and **Payment Gateways** are built with modular abstractions (`providers/` and `gateways/`) so either can be swapped via configuration without touching business logic.
-
 ---
 
-## 📁 Project Structure
+## 📁 1. Project Structure
 
 ```text
 c:\bundle\
-│── app.py                    # Flask application factory, web routes, and API endpoints
-│── config.py                 # App configuration (SQLite / PostgreSQL, provider/gateway selection)
-│── models.py                 # SQLAlchemy models (Network, Bundle, Order, AuditLog)
-│── extensions.py             # Shared extensions (SQLAlchemy instance)
-│── seeds.py                  # Database seeder for Ghana telcos & initial bundle catalogue
-│── requirements.txt          # Python dependencies
-│── .env.example              # Environment variables template
-│── .env                      # Local environment configuration
-│── test_app.py               # Automated test suite (7 tests: models, endpoints, modules)
+│── package.json                 # Next.js scripts (postinstall: prisma generate, build)
+│── tsconfig.json                # Strict TypeScript configuration
+│── next.config.js               # Next.js build config (zero extra Vercel config)
+│── tailwind.config.js           # Ghana telco colors & responsive breakpoints
+│── postcss.config.js            # PostCSS configuration
+│── .env.example                 # Environment template for production & local dev
+│── .env                         # Local configuration
+│── README.md                    # Complete documentation & test checklist
 │
-├── providers/                # Pluggable Data Fulfillment Providers
-│   ├── __init__.py           # Factory returning configured provider (Mock, Hubtel, Generic)
-│   ├── base.py               # Abstract BaseDataProvider interface & ProviderResult dataclass
-│   ├── mock_provider.py      # Simulated Ghana telco fulfillment (MTN, Telecel, AT)
-│   ├── hubtel_provider.py    # Hubtel Ghana Data Topup API integration
-│   └── generic_provider.py   # Generic REST JSON bundle provider adapter
+├── prisma/
+│   ├── schema.prisma            # PostgreSQL schema (Network, Bundle, Order, AuditLog)
+│   └── seed.js                  # Database seeder for Ghana networks and bundles
 │
-├── gateways/                 # Pluggable Payment Gateways (Ghana MoMo & Cards)
-│   ├── __init__.py           # Factory returning configured gateway (Mock, Paystack, Hubtel)
-│   ├── base.py               # Abstract BasePaymentGateway interface & GatewayResult dataclasses
-│   ├── mock_gateway.py       # Simulated MoMo USSD push prompt & auto-approval
-│   ├── paystack_gateway.py   # Paystack Ghana MoMo & Card gateway (GHS / pesewas)
-│   └── hubtel_gateway.py     # Hubtel Merchant checkout & direct debit gateway
+├── public/
+│   ├── manifest.json            # PWA web app manifest for Ghanaian mobile users
+│   └── icon.svg                 # Vector app icon
 │
-├── services/
-│   ├── __init__.py
-│   └── order_service.py      # Business coordinator (phone validation, orders, payments, dispatch)
-│
-├── static/
-│   ├── css/
-│   │   └── style.css         # Mobile-first tap highlights, brand glows, bottom sheet drawer
-│   └── js/
-│       └── app.js            # Minimal vanilla JS: prefix detection, dynamic prices, checkout modal
-│
-└── templates/
-    ├── base.html             # Mobile-first base layout (viewport tags, Tailwind, navbar)
-    ├── index.html            # Home page: network selector, dynamic bundle list, checkout modal
-    ├── order_status.html     # Real-time order tracking & 4-step delivery progress stepper
-    └── admin.html            # Mobile-friendly transaction inspection dashboard
+└── src/
+    ├── app/
+    │   ├── globals.css          # Mobile-first CSS, tap highlights & custom telco tabs
+    │   ├── layout.tsx           # Mobile shell, viewport config & sticky navigation
+    │   ├── page.tsx             # Interactive Home page (prefix detection, bundles, MoMo sheet)
+    │   ├── order/
+    │   │   └── [ref]/
+    │   │       └── page.tsx     # Real-time order tracking & 4-step progress stepper
+    │   ├── admin/
+    │   │   ├── page.tsx         # Protected admin order dashboard & telco retry
+    │   │   └── login/
+    │   │       └── page.tsx     # Admin authentication portal
+    │   └── api/
+    │       ├── networks/
+    │       │   └── route.ts     # GET active networks
+    │       ├── bundles/
+    │       │   └── route.ts     # GET bundles & live prices from endpoint
+    │       ├── checkout/
+    │       │   └── route.ts     # POST order with sliding-window rate limiter
+    │       ├── orders/
+    │       │   └── [ref]/
+    │       │       └── route.ts # GET live order status & audit trail
+    │       ├── webhooks/
+    │       │   └── paystack/
+    │       │       └── route.ts # POST HMAC-verified payment webhook
+    │       └── admin/
+    │           ├── login/
+    │           │   └── route.ts # POST sets secure HttpOnly session cookie
+    │           ├── logout/
+    │           │   └── route.ts # POST clears session cookie
+    │           └── orders/
+    │               └── route.ts # GET/POST protected order management & retry
+    │
+    └── lib/
+        ├── db.ts                # PrismaClient singleton
+        ├── phone.ts             # Ghana mobile prefix detection & validation
+        ├── format.ts            # Currency (GH₵) and data volume formatters
+        ├── ref.ts               # Human-friendly order reference generator
+        ├── rate-limit.ts        # In-memory sliding-window checkout rate limiter
+        ├── admin-auth.ts        # Cryptographic session cookie signer & validator
+        ├── order-service.ts     # Checkout, payment confirmation & fulfillment pipeline
+        │
+        ├── providers/           # Swappable Data Fulfillment Modules
+        │   ├── types.ts         # DataProvider interface & ProviderResult
+        │   ├── mock.ts          # Mock telco fulfillment simulation
+        │   ├── hubtel.ts        # Hubtel Ghana Data Topup API
+        │   ├── generic.ts       # Generic REST API provider adapter
+        │   └── index.ts         # Factory pattern based on DATA_PROVIDER
+        │
+        └── gateways/            # Swappable Payment Gateway Modules
+            ├── types.ts         # PaymentGateway interface & GatewayResult
+            ├── mock.ts          # Mock MoMo USSD prompt push
+            ├── paystack.ts      # Paystack Ghana Mobile Money & Card
+            ├── hubtel.ts        # Hubtel Merchant checkout & direct debit
+            └── index.ts         # Factory pattern based on PAYMENT_GATEWAY
 ```
 
 ---
 
-## 🚀 Setup & Quickstart
+## 🗄️ 2. Prisma Schema (`prisma/schema.prisma`)
 
-### 1. Prerequisites
-- Python 3.10+ (Tested on Python 3.15)
-- Git (optional)
+```prisma
+generator client {
+  provider = "prisma-client-js"
+}
 
-### 2. Install Dependencies
-```bash
-cd c:\bundle
-pip install -r requirements.txt
-```
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
 
-### 3. Configure Environment Variables
-Copy `.env.example` to `.env`:
-```bash
-cp .env.example .env
-```
-Default `.env` settings come pre-configured for local testing using SQLite, Mock Payment Gateway, and Mock Data Provider.
+model Network {
+  id           Int      @id @default(autoincrement())
+  code         String   @unique            // "mtn" | "telecel" | "at"
+  name         String                       // "MTN Ghana"
+  tagline      String   @default("")
+  primaryColor String   @default("#FFCC00") @map("primary_color")
+  prefixes     String   @default("")        // "024,054,055,059"
+  displayOrder Int      @default(0)         @map("display_order")
+  isActive     Boolean  @default(true)      @map("is_active")
+  createdAt    DateTime @default(now())     @map("created_at")
+  bundles      Bundle[]
+  orders       Order[]
 
-### 4. Initialize Database & Seed Ghana Telcos
-```bash
-python seeds.py
-```
-This automatically sets up `mashahub.db` and populates MTN Ghana, Telecel Ghana, and AT bundles.
+  @@map("networks")
+}
 
-### 5. Run the Application
-```bash
-python app.py
-```
-Open your mobile browser or desktop browser in responsive mobile mode at:
-```text
-http://127.0.0.1:5000
+model Bundle {
+  id           Int      @id @default(autoincrement())
+  networkId    Int      @map("network_id")
+  code         String                       // "MTN-1GB-NOEXP"
+  name         String                       // "1.0 GB Non-Expiry"
+  dataAmountMb Int      @map("data_amount_mb")
+  validity     String   @default("Non-Expiry")
+  priceGhs     Decimal  @db.Decimal(10, 2) @map("price_ghs")
+  costGhs      Decimal? @db.Decimal(10, 2) @map("cost_ghs")
+  isPopular    Boolean  @default(false)     @map("is_popular")
+  isActive     Boolean  @default(true)      @map("is_active")
+  displayOrder Int      @default(0)         @map("display_order")
+  createdAt    DateTime @default(now())     @map("created_at")
+
+  network Network @relation(fields: [networkId], references: [id], onDelete: Cascade)
+  orders  Order[]
+
+  @@unique([networkId, code])
+  @@map("bundles")
+}
+
+model Order {
+  id                String    @id @default(cuid())
+  reference         String    @unique @default(cuid())
+  customerPhone     String    @map("customer_phone")
+  recipientPhone    String    @map("recipient_phone")
+  networkId         Int       @map("network_id")
+  bundleId          Int       @map("bundle_id")
+  amountGhs         Decimal   @db.Decimal(10, 2) @map("amount_ghs")
+  status            String    @default("PENDING")   // PENDING | PAID | PROCESSING | COMPLETED | FAILED
+  paymentGateway    String    @default("mock")       @map("payment_gateway")
+  gatewayReference  String?   @map("gateway_reference")
+  paidAt            DateTime? @map("paid_at")
+  dataProvider      String    @default("mock")       @map("data_provider")
+  providerReference String?   @map("provider_reference")
+  fulfilledAt       DateTime? @map("fulfilled_at")
+  failureReason     String?   @map("failure_reason")
+  createdAt         DateTime  @default(now())        @map("created_at")
+  updatedAt         DateTime  @updatedAt             @map("updated_at")
+
+  network Network @relation(fields: [networkId], references: [id])
+  bundle  Bundle  @relation(fields: [bundleId], references: [id])
+  logs    AuditLog[]
+
+  @@index([status])
+  @@index([createdAt])
+  @@map("orders")
+}
+
+model AuditLog {
+  id        Int      @id @default(autoincrement())
+  orderId   String   @map("order_id")
+  event     String
+  details   String?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@map("audit_logs")
+}
 ```
 
 ---
 
-## 🗄️ Database: Switching to PostgreSQL
+## ⚙️ 3. Environment Configuration (`.env.example`)
 
-The database layer is built using SQLAlchemy ORM with portable types. Switching from SQLite to PostgreSQL takes only two steps:
+```ini
+# App Branding
+NEXT_PUBLIC_BRAND_NAME=MashaHub
+NEXT_PUBLIC_BRAND_SUPPORT_PHONE=+233540000000
 
-1. Install the PostgreSQL driver:
+# Database: PostgreSQL (Vercel Postgres, Neon, Supabase, or AWS RDS)
+DATABASE_URL=postgresql://user:password@host:5432/mashahub?sslmode=require
+
+# Admin Authentication
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=change_me_in_production
+ADMIN_SESSION_SECRET=e7b41b9d7f4547b7a66b8d2ef071e21b8c09a34191bbbbfa4e99f06e6761f712
+
+# Swappable Providers: mock | hubtel | generic
+DATA_PROVIDER=mock
+
+# Hubtel Provider Credentials (when DATA_PROVIDER=hubtel)
+HUBTEL_CLIENT_ID=
+HUBTEL_CLIENT_SECRET=
+HUBTEL_MERCHANT_ACCOUNT=
+
+# Generic Provider Credentials (when DATA_PROVIDER=generic)
+GENERIC_PROVIDER_URL=https://api.yourprovider.com/v1
+GENERIC_PROVIDER_API_KEY=your_key
+
+# Swappable Payment Gateways: mock | paystack | hubtel
+PAYMENT_GATEWAY=mock
+
+# Paystack Gateway Credentials (when PAYMENT_GATEWAY=paystack)
+PAYSTACK_SECRET_KEY=sk_test_xxxxxxxxxxxxxxxxxxxxxxxx
+PAYSTACK_PUBLIC_KEY=pk_test_xxxxxxxxxxxxxxxxxxxxxxxx
+```
+
+---
+
+## 🚀 4. Vercel Zero-Config Deployment Steps
+
+Deploying to Vercel requires zero custom scripts or configuration files:
+
+1. **Push your repository to GitHub / GitLab / Bitbucket**:
    ```bash
-   pip install psycopg2-binary
+   git add .
+   git commit -m "feat: complete MashaHub Next.js Ghana platform"
+   git push origin main
    ```
-2. Update `DATABASE_URL` in your `.env` file:
-   ```ini
-   DATABASE_URL=postgresql://username:password@localhost:5432/mashahub_ghana
+
+2. **Import Project into Vercel**:
+   - Go to [vercel.com/new](https://vercel.com/new).
+   - Select your Git repository.
+   - Framework Preset will automatically detect **Next.js**.
+   - Build Command: `prisma generate && next build` (already configured in `package.json`).
+   - Output Directory: `.next` (default).
+
+3. **Set Environment Variables in Vercel**:
+   In the Vercel project settings, add:
+   - `DATABASE_URL`: Your PostgreSQL connection string (or click **Storage → Create Database → Postgres** in Vercel for 1-click Vercel Postgres).
+   - `ADMIN_USERNAME`: Your admin username.
+   - `ADMIN_PASSWORD`: Your admin password.
+   - `ADMIN_SESSION_SECRET`: A 64-character random string.
+   - `DATA_PROVIDER`: `mock` (or `hubtel`).
+   - `PAYMENT_GATEWAY`: `mock` (or `paystack`).
+   - `PAYSTACK_SECRET_KEY` / `PAYSTACK_PUBLIC_KEY` (if using Paystack).
+
+4. **Seed the Production Database**:
+   From your local terminal connected to the production database:
+   ```bash
+   npx prisma db push
+   node prisma/seed.js
    ```
-   *Note: If hosted on Heroku, Render, or Railway, URLs starting with `postgres://` are automatically normalized to `postgresql://` in `config.py`.*
+
+5. **Deploy**:
+   Click **Deploy**. Vercel will run `npm install`, execute `prisma generate`, and build your serverless Next.js bundle automatically.
 
 ---
 
-## 🔌 Swapping Providers & Payment Gateways
+## 🔒 5. Key Architecture Features
 
-The system follows a strict Strategy / Factory pattern. You can switch either module at any time by updating the `.env` file without changing code:
+### A. Rate-Limiting Checkout
+- Implemented via `src/lib/rate-limit.ts` and enforced in `POST /api/checkout`.
+- Tracks IP addresses (`x-forwarded-for` / `x-real-ip`) over a sliding 60-second window.
+- Limits users to 10 checkout requests per minute, returning **HTTP 429 Too Many Requests** with `Retry-After: 60` header when exceeded.
 
-### Data Providers (`DATA_PROVIDER`)
-- **`mock`** (Default): Local testing without incurring telco airtime costs. Numbers ending in `0000` trigger simulated failures.
-- **`hubtel`**: Hubtel Ghana Topup API. Requires:
-  ```ini
-  DATA_PROVIDER=hubtel
-  HUBTEL_CLIENT_ID=your_client_id
-  HUBTEL_CLIENT_SECRET=your_client_secret
-  HUBTEL_MERCHANT_ACCOUNT_NUMBER=your_account_number
-  ```
-- **`generic`**: Any custom third-party REST API reseller. Requires:
-  ```ini
-  DATA_PROVIDER=generic
-  GENERIC_PROVIDER_URL=https://api.yourprovider.com/v1
-  GENERIC_PROVIDER_API_KEY=your_key
-  ```
+### B. Swappable Provider & Gateway Architecture
+- **Data Providers (`src/lib/providers/`)**:
+  - Implements `DataProvider` interface (`fetchBundles`, `fulfillBundle`, `checkStatus`).
+  - Switching between `mock`, `hubtel`, or `generic` is handled by changing `DATA_PROVIDER` in `.env`.
+- **Payment Gateways (`src/lib/gateways/`)**:
+  - Implements `PaymentGateway` interface (`initializePayment`, `verifyPayment`).
+  - Switching between `mock`, `paystack`, or `hubtel` is handled by changing `PAYMENT_GATEWAY` in `.env`.
 
-### Payment Gateways (`PAYMENT_GATEWAY`)
-- **`mock`** (Default): Simulates MoMo USSD prompt push with instant verification.
-- **`paystack`**: Paystack Ghana Mobile Money & Card gateway. Requires:
-  ```ini
-  PAYMENT_GATEWAY=paystack
-  PAYSTACK_SECRET_KEY=sk_live_xxxx...
-  PAYSTACK_PUBLIC_KEY=pk_live_xxxx...
-  ```
-- **`hubtel`**: Hubtel Online Checkout & Direct Receive Mobile Money. Requires:
-  ```ini
-  PAYMENT_GATEWAY=hubtel
-  HUBTEL_CLIENT_ID=your_client_id
-  HUBTEL_CLIENT_SECRET=your_client_secret
-  HUBTEL_MERCHANT_ACCOUNT_NUMBER=your_account_number
-  ```
+### C. Admin Auth with Secure Session Cookies
+- Admin routes (`/admin`) and endpoints (`/api/admin/orders`) are protected by `src/lib/admin-auth.ts`.
+- Uses an encrypted HMAC-SHA256 signature over a base64 session payload.
+- Stored in a strict **`HttpOnly`**, **`SameSite=Lax`**, **`Secure`** (in production), and `Path=/` cookie (`__mh_admin`).
+- Allows operators to view orders, filter by status, and trigger 1-click manual telco fulfillments.
 
 ---
 
-## 🧪 Running Automated Tests
+## 📱 6. Mobile Testing Checklist (320px / 360px / 390px / 768px / 1280px)
 
-Run the full automated test suite (7 unit & integration tests):
-```bash
-python test_app.py
-```
-Tests cover:
-- Ghana phone number prefix detection (`024` -> MTN, `020` -> Telecel, `027` -> AT)
-- Phone validation and sanitation
-- REST API endpoints (`/api/networks`, `/api/bundles`, `/api/order/create`, `/api/order/status/<ref>`)
-- Order state transition pipeline (Pending -> Paid -> Processing -> Completed)
-- Provider and Gateway interface compliance
+Use this checklist across all device breakpoints to verify styling, responsiveness, touch usability, and payment flows:
 
----
+### Breakpoint Verification Matrix
 
-## 📱 Mobile Testing Checklist
+| Test Item | 320px (iPhone SE 1st Gen) | 360px (Standard Ghana Android) | 390px (iPhone 12/13/14/15) | 768px (iPad / Tablet) | 1280px (Desktop / Laptop) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **No Horizontal Scroll** | No overflow; all content fits within viewport | Zero horizontal scroll | Zero horizontal scroll | Centered shell (`max-w-xl`) | Centered shell (`max-w-xl`) |
+| **Header Branding** | Logo, "MashaHub", and "GH 🇬🇭" badge visible | Fully aligned | Fully aligned | Balanced spacing | Centered top bar |
+| **Network Tabs** | 3 buttons side-by-side without label truncation | Spaced cleanly | Spaced cleanly | Crisp touch targets | Fits max container |
+| **Bundle Cards Grid** | 2-column grid; price & volume legible | 2-column grid | 2-column grid | 2-column grid | 2-column grid |
+| **Sticky Summary Bar** | Fixes to bottom, above touch area | Floating cleanly | Clears home bar | Centered at bottom | Centered at bottom |
+| **Checkout Modal** | Bottom sheet opens at full width | Full-width sheet | Rounded sheet | Centered dialog | Centered dialog |
 
-Use this checklist to verify mobile responsiveness, UX, and payment flows before deploying:
+### Functional & Flow Checklist
 
-### 1. Viewport & Touch Optimization
-- [ ] **Viewport Meta Tag:** Verify `<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">` is present.
-- [ ] **No Horizontal Scroll:** Check that page width never exceeds screen width on 320px (iPhone SE), 375px (iPhone 12/13), 390px, and 412px (Samsung Galaxy).
-- [ ] **Touch Target Sizing:** Ensure all interactive elements (network tabs, bundle cards, buttons) have a minimum tap area of 48×48px.
-- [ ] **Font Zoom Prevention:** Verify input font sizes are at least 16px to prevent iOS Safari from auto-zooming when focusing on the phone number field.
-- [ ] **Safe Area Insets:** Check home indicator safe area padding (`viewport-fit=cover`, bottom padding) on modern iPhones and Android edge-to-edge screens.
+1. **Touch Targets & Input Sizing:**
+   - [ ] Inputs have `font-size: 16px` to prevent unwanted iOS Safari auto-zoom on focus.
+   - [ ] All network tabs, bundle cards, and checkout buttons meet the minimum touch target requirement of $\ge 48 \times 48\text{px}$.
+   - [ ] Active tab states display distinct branding glows: MTN (Yellow), Telecel (Red), and AT (Blue).
 
-### 2. Network Selection & Auto-Prefix Detection
-- [ ] **Manual Tab Switching:** Tapping MTN (Yellow), Telecel (Red), or AT (Blue) loads the corresponding bundles dynamically from `/api/bundles?network=...`.
-- [ ] **Auto-Detection for MTN:** Typing `024...`, `054...`, `055...`, or `059...` automatically selects MTN and updates the detection badge.
-- [ ] **Auto-Detection for Telecel:** Typing `020...` or `050...` automatically switches to Telecel Ghana.
-- [ ] **Auto-Detection for AT:** Typing `027...`, `057...`, `026...`, or `056...` automatically switches to AT Ghana.
-- [ ] **Sanitization:** Entering phone numbers with spaces (e.g. `024 412 3456`) or international prefix `+233244123456` properly normalizes to `0244123456`.
+2. **Ghana Telco Prefix Auto-Detection:**
+   - [ ] Typing `024...`, `054...`, `055...`, or `059...` automatically switches to MTN and displays the detection pill.
+   - [ ] Typing `020...` or `050...` switches to Telecel Ghana.
+   - [ ] Typing `027...`, `026...`, `056...`, or `057...` switches to AT Ghana.
+   - [ ] Strips non-digit characters and normalizes international numbers (e.g. `+233 24 412 3456` → `0244123456`).
 
-### 3. Performance & Network Simulation
-- [ ] **Fast 3G / Slow 4G Throttling:** Test using Chrome DevTools "Network Throttling" at Slow 3G / Fast 3G:
-  - Bundle list shows sleek loading spinner without UI layout shifts.
-  - Minimal JS (< 10 KB) loads and executes within 300ms.
-- [ ] **Client Caching:** Bundles for already visited tabs are cached in memory so re-clicking MTN/Telecel/AT is instantaneous without redundant network trips.
+3. **Rate-Limiting Verification:**
+   - [ ] Submitting more than 10 checkout attempts within 60 seconds triggers HTTP 429 with error message: *"Too many checkout attempts. Please wait a minute before trying again."*
 
-### 4. Mobile Money (MoMo) Checkout Flow
-- [ ] **Bundle Selection Bar:** Tapping any bundle displays the sticky bottom summary bar with bundle volume and price.
-- [ ] **Validation Check:** Tapping "Buy Bundle" without a 10-digit phone highlights the input field in red.
-- [ ] **Modal / Bottom Sheet:** Displays recipient, total payable amount in GH₵, and clear USSD approval instructions.
-- [ ] **Recipient vs Payer Wallet:** Toggling off "Same as recipient" exposes the payer phone field for third-party gifts.
-- [ ] **Live Status Tracking:** Polling updates order status from `PENDING` -> `PAID` -> `PROCESSING` -> `COMPLETED` without manual page reload.
+4. **MoMo Payment & Tracking Pipeline:**
+   - [ ] Tapping "Buy Bundle" opens the bottom sheet with prefilled recipient and MoMo prompt reminder.
+   - [ ] Toggling "MoMo wallet is the same as recipient number" allows specifying an alternate payment phone.
+   - [ ] In `mock` gateway mode, payment auto-confirms and redirects to `/order/[reference]`.
+   - [ ] The order status page updates live via background polling through the 4-step stepper (*Initiated → Payment Confirmed → Telco Delivery → Active*).
+
+5. **Admin Security:**
+   - [ ] Accessing `/admin` while unauthenticated immediately redirects to `/admin/login`.
+   - [ ] Entering valid admin credentials sets the secure `HttpOnly` session cookie.
+   - [ ] Admin dashboard displays live orders and allows retrying any failed order with 1 click.
