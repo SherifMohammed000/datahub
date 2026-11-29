@@ -16,9 +16,9 @@ interface Bundle {
 }
 
 const NETWORKS = [
-  { code: "mtn", name: "MTN", label: "Yellow", color: "#FFCC00", tabClass: "network-tab-mtn" },
-  { code: "telecel", name: "Telecel", label: "Vodafone", color: "#E60000", tabClass: "network-tab-telecel" },
-  { code: "at", name: "AT", label: "AirtelTigo", color: "#005696", tabClass: "network-tab-at" },
+  { code: "mtn", name: "MTN", label: "Yellow", color: "#FFCC00", tabClass: "network-tab-mtn", fullName: "MTN Ghana" },
+  { code: "telecel", name: "Telecel", label: "Vodafone", color: "#E60000", tabClass: "network-tab-telecel", fullName: "Telecel Ghana" },
+  { code: "at", name: "AT", label: "AirtelTigo", color: "#005696", tabClass: "network-tab-at", fullName: "AT (AirtelTigo)" },
 ];
 
 export default function HomePage() {
@@ -37,6 +37,8 @@ export default function HomePage() {
   const [payerPhone, setPayerPhone] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [checkoutError, setCheckoutError] = useState("");
+
+  const activeNetworkObj = NETWORKS.find((n) => n.code === currentNetwork) || NETWORKS[0];
 
   // Load bundles whenever currentNetwork changes
   useEffect(() => {
@@ -114,7 +116,7 @@ export default function HomePage() {
       const data = await res.json();
 
       if (res.status === 429) {
-        setCheckoutError(data.error || "Rate limit reached. Please wait a moment.");
+        setCheckoutError(data.error || "Rate limit reached. Please wait a minute before trying again.");
         return;
       }
 
@@ -135,170 +137,249 @@ export default function HomePage() {
   };
 
   return (
-    <div className="px-4 py-4 space-y-4">
-      {/* Promo Banner */}
-      <div className="bg-gradient-to-r from-blue-700 to-indigo-800 rounded-2xl p-4 text-white shadow-lg relative overflow-hidden">
-        <div className="relative z-10">
-          <div className="flex items-center justify-between mb-1">
-            <span className="text-[11px] font-bold uppercase tracking-wider bg-white/20 px-2 py-0.5 rounded-full backdrop-blur-sm">
-              Ghana Direct Telco Gateway
-            </span>
-            <span className="flex items-center gap-1.5 text-xs text-emerald-300 font-semibold">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-              Instant Topup
-            </span>
-          </div>
-          <h1 className="text-xl font-extrabold tracking-tight mt-1">Get Data Bundles Fast</h1>
-          <p className="text-xs text-blue-100 mt-0.5">
-            Non-expiry and monthly data delivered in seconds via Mobile Money.
-          </p>
-        </div>
-        <div className="absolute -right-6 -bottom-8 w-32 h-32 bg-white/10 rounded-full blur-xl pointer-events-none" />
-      </div>
-
-      {/* Step 1: Recipient Phone */}
-      <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-200">
-        <div className="flex items-center justify-between mb-2">
-          <label htmlFor="phone" className="text-xs font-bold uppercase tracking-wider text-slate-500">
-            1. Recipient Phone Number
-          </label>
-          {detectedNet && (
-            <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
-              {detectedNet.toUpperCase()} Detected
-            </span>
-          )}
-        </div>
-
-        <div className="relative rounded-xl border border-slate-300 focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-100 transition-all">
-          <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none">
-            <span className="text-lg">🇬🇭</span>
-            <span className="ml-2 text-sm font-semibold text-slate-400">+233</span>
-          </div>
-          <input
-            id="phone"
-            type="tel"
-            inputMode="numeric"
-            autoComplete="tel"
-            maxLength={10}
-            placeholder="024 412 3456"
-            value={phone}
-            onChange={(e) => handlePhoneChange(e.target.value)}
-            className="block w-full pl-24 pr-4 py-3 rounded-xl text-base font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none bg-transparent"
-          />
-        </div>
-        <p className="text-[11px] text-slate-400 mt-1.5 font-medium">
-          Auto-detects network (MTN: 024, 055 • Telecel: 020, 050 • AT: 027, 026)
-        </p>
-      </div>
-
-      {/* Step 2: Network Selector */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between px-1">
-          <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-            2. Select Network
-          </span>
-          <span className="text-[11px] text-slate-400 font-medium">All Ghana Networks</span>
-        </div>
-
-        <div className="grid grid-cols-3 gap-2.5">
-          {NETWORKS.map((net) => {
-            const isActive = currentNetwork === net.code;
-            return (
-              <button
-                key={net.code}
-                type="button"
-                onClick={() => setCurrentNetwork(net.code)}
-                className={`py-3 px-2 rounded-2xl border-2 border-slate-200 bg-white flex flex-col items-center justify-center transition-all duration-200 active:scale-95 ${
-                  isActive ? `active ${net.tabClass}` : ""
-                }`}
-              >
-                <span
-                  className="w-3.5 h-3.5 rounded-full mb-1 border"
-                  style={{ backgroundColor: net.color }}
-                />
-                <span className="text-xs font-extrabold tracking-tight text-slate-900">
-                  {net.name}
+    <div className="space-y-6">
+      {/* Responsive 12-Column Grid on Desktop / Single Column on Mobile */}
+      <div className="lg:grid lg:grid-cols-12 lg:gap-8 lg:items-start">
+        
+        {/* LEFT COLUMN (Desktop Sidebar / Mobile Top Section) */}
+        <div className="lg:col-span-4 lg:sticky lg:top-20 space-y-4">
+          
+          {/* Promo Hero Banner */}
+          <div className="bg-gradient-to-tr from-blue-700 to-indigo-800 rounded-3xl p-5 text-white shadow-lg relative overflow-hidden">
+            <div className="relative z-10 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider bg-white/20 px-2.5 py-0.5 rounded-full backdrop-blur-sm">
+                  Ghana Direct Telco Gateway
                 </span>
-                <span className="text-[9px] font-medium text-slate-500">{net.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Step 3: Bundle Packages */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between px-1">
-          <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-            3. Choose Data Package
-          </span>
-          <span className="text-[11px] text-blue-600 font-semibold">Live prices</span>
-        </div>
-
-        {loading ? (
-          <div className="py-10 text-center">
-            <div className="inline-block w-8 h-8 border-3 border-blue-600 border-t-transparent rounded-full animate-spin" />
-            <p className="text-xs text-slate-500 font-medium mt-2">Loading bundle prices...</p>
+                <span className="flex items-center gap-1.5 text-xs text-emerald-300 font-semibold">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                  Instant Topup
+                </span>
+              </div>
+              <h1 className="text-xl sm:text-2xl font-black tracking-tight">
+                Instant Data Bundles
+              </h1>
+              <p className="text-xs text-blue-100 leading-relaxed">
+                Non-expiry and monthly high-speed data for MTN, Telecel, and AT. Direct to your handset via Mobile Money.
+              </p>
+            </div>
+            <div className="absolute -right-6 -bottom-8 w-36 h-36 bg-white/10 rounded-full blur-2xl pointer-events-none" />
           </div>
-        ) : (
-          <div className="grid grid-cols-2 gap-2.5">
-            {bundles.map((b) => {
-              const isSelected = selectedBundle?.id === b.id;
-              return (
-                <div
-                  key={b.id}
-                  onClick={() => setSelectedBundle(b)}
-                  className={`bundle-card border rounded-2xl p-4 bg-white relative cursor-pointer shadow-sm hover:shadow-md ${
-                    isSelected ? "selected ring-2 ring-blue-600" : "border-slate-200"
-                  }`}
-                >
-                  <div className="flex justify-between items-start mb-2">
-                    <div>
-                      <span className="text-xl font-extrabold text-slate-900 tracking-tight">
-                        {b.volumeLabel}
-                      </span>
-                      <p className="text-xs text-slate-500 font-medium">{b.validity}</p>
-                    </div>
-                    {b.isPopular && (
-                      <span className="bg-amber-100 text-amber-800 text-[10px] font-semibold px-2 py-0.5 rounded-full uppercase tracking-wider">
-                        Popular
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
-                    <span className="text-base font-bold text-slate-900">{b.priceFormatted}</span>
+
+          {/* Step 1: Recipient Phone */}
+          <div className="bg-white rounded-3xl p-5 shadow-sm border border-slate-200 space-y-2">
+            <div className="flex items-center justify-between">
+              <label htmlFor="phone" className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                1. Recipient Phone Number
+              </label>
+              {detectedNet && (
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
+                  {detectedNet.toUpperCase()} Detected
+                </span>
+              )}
+            </div>
+
+            <div className="relative rounded-2xl border border-slate-300 focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-100 transition-all">
+              <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none">
+                <span className="text-lg">🇬🇭</span>
+                <span className="ml-2 text-sm font-semibold text-slate-400">+233</span>
+              </div>
+              <input
+                id="phone"
+                type="tel"
+                inputMode="numeric"
+                autoComplete="tel"
+                maxLength={10}
+                placeholder="024 412 3456"
+                value={phone}
+                onChange={(e) => handlePhoneChange(e.target.value)}
+                className="block w-full pl-24 pr-4 py-3 rounded-2xl text-base font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none bg-transparent"
+              />
+            </div>
+            <p className="text-[11px] text-slate-400 font-medium">
+              Auto-detects network from prefix (MTN: 024, 055 • Telecel: 020, 050 • AT: 027, 026)
+            </p>
+          </div>
+
+          {/* Step 2: Network Selector */}
+          <div className="bg-white rounded-3xl p-5 shadow-sm border border-slate-200 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                2. Select Telco Network
+              </span>
+              <span className="text-[11px] text-slate-400 font-medium">All Ghana</span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5">
+              {NETWORKS.map((net) => {
+                const isActive = currentNetwork === net.code;
+                return (
+                  <button
+                    key={net.code}
+                    type="button"
+                    onClick={() => setCurrentNetwork(net.code)}
+                    className={`py-3.5 px-2 rounded-2xl border-2 border-slate-200 bg-white flex flex-col items-center justify-center transition-all duration-200 active:scale-95 ${
+                      isActive ? `active ${net.tabClass}` : "hover:border-slate-300"
+                    }`}
+                  >
                     <span
-                      className={`text-xs font-semibold px-2.5 py-1 rounded-lg transition-colors ${
-                        isSelected
-                          ? "bg-blue-600 text-white"
-                          : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                      }`}
-                    >
-                      {isSelected ? "Selected" : "Select"}
+                      className="w-3.5 h-3.5 rounded-full mb-1 border"
+                      style={{ backgroundColor: net.color }}
+                    />
+                    <span className="text-xs font-extrabold tracking-tight text-slate-900">
+                      {net.name}
                     </span>
-                  </div>
-                </div>
-              );
-            })}
+                    <span className="text-[10px] font-medium text-slate-500">{net.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        )}
-      </div>
 
-      {/* Trust Badges */}
-      <div className="bg-slate-100/80 rounded-2xl p-4 text-center border border-slate-200 text-xs text-slate-600 space-y-2">
-        <div className="flex items-center justify-center gap-3 font-semibold text-slate-700">
-          <span>🟡 MTN MoMo</span>
-          <span>🔴 Telecel Cash</span>
-          <span>🔵 AT Money</span>
+          {/* Desktop Sidebar Checkout Summary Card */}
+          {selectedBundle && (
+            <div className="hidden lg:block bg-blue-50/70 border border-blue-200 rounded-3xl p-5 space-y-4 shadow-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-extrabold uppercase tracking-wider text-blue-900">
+                  Ready to Checkout
+                </span>
+                <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-blue-600 text-white">
+                  {currentNetwork.toUpperCase()}
+                </span>
+              </div>
+
+              <div className="space-y-1.5 text-xs text-slate-700">
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Package:</span>
+                  <span className="font-bold text-slate-900">{selectedBundle.name}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Validity:</span>
+                  <span className="font-semibold text-slate-800">{selectedBundle.validity}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Recipient:</span>
+                  <span className="font-bold font-mono text-slate-900">{phone || "Enter phone number"}</span>
+                </div>
+                <div className="border-t border-blue-200 pt-2 flex justify-between items-center text-sm font-black text-slate-900">
+                  <span>Total:</span>
+                  <span className="text-lg text-blue-700">{selectedBundle.priceFormatted}</span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleStartCheckout}
+                className="w-full h-12 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-extrabold text-sm rounded-2xl shadow-lg shadow-blue-500/25 flex items-center justify-center gap-2 transition-all"
+              >
+                <span>Proceed to Pay</span>
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M14 5l7 7m0 0l-7 7m7-7H3" />
+                </svg>
+              </button>
+            </div>
+          )}
+
+          {/* Payment Method Badges */}
+          <div className="bg-white rounded-3xl p-4 text-center border border-slate-200 text-xs text-slate-600 space-y-2">
+            <div className="flex items-center justify-center gap-3 font-semibold text-slate-700">
+              <span>🟡 MTN MoMo</span>
+              <span>🔴 Telecel Cash</span>
+              <span>🔵 AT Money</span>
+            </div>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              Automated USSD approval prompt pushed directly to your phone.
+            </p>
+          </div>
+
         </div>
-        <p className="text-[11px] text-slate-500 leading-relaxed">
-          Pay securely with your mobile money wallet. Data is credited directly to the recipient handset.
-        </p>
+
+        {/* RIGHT COLUMN (Bundle Packages Grid) */}
+        <div className="lg:col-span-8 space-y-4 mt-6 lg:mt-0">
+          
+          {/* Header Banner for Selected Network */}
+          <div className="bg-white rounded-3xl p-5 shadow-sm border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <span
+                className="w-4 h-4 rounded-full border shadow-sm"
+                style={{ backgroundColor: activeNetworkObj.color }}
+              />
+              <div>
+                <h2 className="text-base sm:text-lg font-black text-slate-900">
+                  {activeNetworkObj.fullName} Data Plans
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Select a volume bundle below to recharge instantly
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                ● Live Telco Pricing
+              </span>
+            </div>
+          </div>
+
+          {/* Bundle Packages Grid */}
+          {loading ? (
+            <div className="py-20 text-center bg-white rounded-3xl border border-slate-200">
+              <div className="inline-block w-8 h-8 border-3 border-blue-600 border-t-transparent rounded-full animate-spin" />
+              <p className="text-xs text-slate-500 font-medium mt-3">Fetching live bundle packages...</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-3 gap-3.5">
+              {bundles.map((b) => {
+                const isSelected = selectedBundle?.id === b.id;
+                return (
+                  <div
+                    key={b.id}
+                    onClick={() => setSelectedBundle(b)}
+                    className={`bundle-card border rounded-3xl p-4 sm:p-5 bg-white relative cursor-pointer shadow-sm hover:shadow-md transition-all ${
+                      isSelected
+                        ? "selected ring-2 ring-blue-600 border-blue-600 bg-blue-50/50"
+                        : "border-slate-200 hover:border-slate-300"
+                    }`}
+                  >
+                    <div className="flex justify-between items-start mb-3">
+                      <div>
+                        <span className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight block">
+                          {b.volumeLabel}
+                        </span>
+                        <p className="text-xs text-slate-500 font-semibold mt-0.5">{b.validity}</p>
+                      </div>
+                      {b.isPopular && (
+                        <span className="bg-amber-100 text-amber-800 text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider">
+                          Popular
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
+                      <span className="text-base sm:text-lg font-black text-slate-900">{b.priceFormatted}</span>
+                      <button
+                        type="button"
+                        className={`text-xs font-bold px-3 py-1.5 rounded-xl transition-colors ${
+                          isSelected
+                            ? "bg-blue-600 text-white shadow-sm"
+                            : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                        }`}
+                      >
+                        {isSelected ? "Selected" : "Select"}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+        </div>
+
       </div>
 
-      {/* Sticky Bottom Bar on Mobile */}
+      {/* MOBILE STICKY BOTTOM SUMMARY BAR (Hidden on Desktop) */}
       {selectedBundle && (
-        <div className="fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 p-3 shadow-2xl">
+        <div className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 p-3.5 shadow-2xl">
           <div className="max-w-xl mx-auto flex items-center justify-between gap-3">
             <div>
               <p className="text-xs font-bold text-slate-900 truncate">
@@ -320,13 +401,13 @@ export default function HomePage() {
         </div>
       )}
 
-      {/* Checkout Bottom Sheet / Modal */}
+      {/* CHECKOUT MODAL (Responsive on Mobile and Desktop) */}
       {isModalOpen && selectedBundle && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+          <div className="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center font-bold">
+                <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center font-bold">
                   GH
                 </div>
                 <div>
@@ -347,11 +428,11 @@ export default function HomePage() {
             <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200 space-y-2 text-xs">
               <div className="flex justify-between text-slate-600">
                 <span>Network:</span>
-                <span className="font-bold text-slate-900">{currentNetwork.toUpperCase()}</span>
+                <span className="font-bold text-slate-900">{activeNetworkObj.fullName}</span>
               </div>
               <div className="flex justify-between text-slate-600">
                 <span>Package:</span>
-                <span className="font-bold text-slate-900">{selectedBundle.name}</span>
+                <span className="font-bold text-slate-900">{selectedBundle.name} ({selectedBundle.validity})</span>
               </div>
               <div className="flex justify-between text-slate-600">
                 <span>Recipient:</span>
@@ -394,7 +475,7 @@ export default function HomePage() {
             </div>
 
             {/* MoMo Prompt Tip */}
-            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 text-xs flex items-start gap-2.5">
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl text-amber-900 text-xs flex items-start gap-2.5">
               <span className="text-base">📲</span>
               <p className="leading-relaxed">
                 <strong>MoMo Prompt:</strong> You will receive a debit authorization prompt on your phone.
@@ -412,7 +493,7 @@ export default function HomePage() {
               type="button"
               disabled={submitting}
               onClick={handleConfirmPurchase}
-              className="w-full h-12 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-extrabold text-sm rounded-xl shadow-lg shadow-blue-500/25 flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+              className="w-full h-12 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-extrabold text-sm rounded-2xl shadow-lg shadow-blue-500/25 flex items-center justify-center gap-2 transition-all disabled:opacity-50"
             >
               {submitting ? (
                 <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
