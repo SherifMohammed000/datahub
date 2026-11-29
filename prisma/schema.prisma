@@ -7,6 +7,20 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  name         String
+  phone        String?
+  passwordHash String    @map("password_hash")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  orders Order[]
+
+  @@map("users")
+}
+
 model Network {
   id           Int      @id @default(autoincrement())
   code         String   @unique            // "mtn" | "telecel" | "at"
@@ -47,6 +61,7 @@ model Bundle {
 model Order {
   id                String    @id @default(cuid())
   reference         String    @unique @default(cuid())
+  userId            String?   @map("user_id") // Optional: null for direct guest purchases
   customerPhone     String    @map("customer_phone")
   recipientPhone    String    @map("recipient_phone")
   networkId         Int       @map("network_id")
@@ -60,13 +75,17 @@ model Order {
   providerReference String?   @map("provider_reference")
   fulfilledAt       DateTime? @map("fulfilled_at")
   failureReason     String?   @map("failure_reason")
+  firebaseSynced    Boolean   @default(false)        @map("firebase_synced")
+  firebaseId        String?   @map("firebase_id")
   createdAt         DateTime  @default(now())        @map("created_at")
   updatedAt         DateTime  @updatedAt             @map("updated_at")
 
-  network Network @relation(fields: [networkId], references: [id])
-  bundle  Bundle  @relation(fields: [bundleId], references: [id])
+  user    User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  network Network  @relation(fields: [networkId], references: [id])
+  bundle  Bundle   @relation(fields: [bundleId], references: [id])
   logs    AuditLog[]
 
+  @@index([userId])
   @@index([status])
   @@index([createdAt])
   @@map("orders")

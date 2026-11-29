@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { rateLimit } from "@/lib/rate-limit";
 import { createOrder } from "@/lib/order-service";
+import { getUserSession } from "@/lib/user-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -38,6 +39,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Check if user is logged in
+    const userSession = await getUserSession();
+
     const proto = req.headers.get("x-forwarded-proto") ?? "http";
     const host = req.headers.get("host") ?? "localhost:3000";
     const callbackUrl = `${proto}://${host}/order/CALLBACK_REF`;
@@ -47,6 +51,7 @@ export async function POST(req: NextRequest) {
       customerPhone: String(customerPhone),
       recipientPhone: recipientPhone ? String(recipientPhone) : undefined,
       callbackUrl,
+      userId: userSession?.id,
     });
 
     if (!result.ok) {
@@ -66,6 +71,7 @@ export async function POST(req: NextRequest) {
       networkName: result.networkName,
       bundleName: result.bundleName,
       recipient: result.recipient,
+      userId: result.userId,
     });
   } catch (err) {
     return NextResponse.json(

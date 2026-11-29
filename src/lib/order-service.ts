@@ -3,16 +3,18 @@ import { validateGhanaPhone } from "./phone";
 import { generateRef } from "./ref";
 import { getGateway } from "./gateways";
 import { getProvider } from "./providers";
+import { syncOrderToFirebase } from "./firebase";
 
 export interface CreateOrderParams {
   bundleId: number;
   customerPhone: string;
   recipientPhone?: string;
   callbackUrl?: string;
+  userId?: string;
 }
 
 export async function createOrder(params: CreateOrderParams) {
-  const { bundleId, customerPhone, recipientPhone = customerPhone, callbackUrl = "" } = params;
+  const { bundleId, customerPhone, recipientPhone = customerPhone, callbackUrl = "", userId } = params;
 
   // Validate phones
   const validPayer = validateGhanaPhone(customerPhone);
@@ -39,10 +41,11 @@ export async function createOrder(params: CreateOrderParams) {
   const provider = getProvider();
   const orderRef = generateRef("ORD");
 
-  // Create Order in DB
+  // Create Order in DB (linked to userId if authenticated)
   const order = await prisma.order.create({
     data: {
       reference: orderRef,
+      userId: userId || null,
       customerPhone: validPayer.clean,
       recipientPhone: validRecipient.clean,
       networkId: bundle.networkId,
@@ -54,12 +57,38 @@ export async function createOrder(params: CreateOrderParams) {
       logs: {
         create: {
           event: "ORDER_CREATED",
-          details: `Order created for ${validRecipient.clean} (${bundle.network.name} ${bundle.name})`,
+          details: `Order created for ${validRecipient.clean} (${bundle.network.name} ${bundle.name})${userId ? ` - Linked to User Account ${userId}` : " - Direct Purchase"}`,
         },
       },
     },
     include: { network: true, bundle: true },
   });
+
+  // Sync to Firebase Cloud
+  syncOrderToFirebase({
+    reference: order.reference,
+    userId: order.userId,
+    customerPhone: order.customerPhone,
+    recipientPhone: order.recipientPhone,
+    networkCode: order.network.code,
+    networkName: order.network.name,
+    bundleCode: order.bundle.code,
+    bundleName: order.bundle.name,
+    amountGhs: Number(order.amountGhs),
+    status: order.status,
+    paymentGateway: order.paymentGateway,
+    gatewayReference: order.gatewayReference,
+    dataProvider: order.dataProvider,
+    providerReference: order.providerReference,
+    createdAt: order.createdAt.toISOString(),
+  }).then(async (fbResult) => {
+    if (fbResult.synced) {
+      await prisma.order.update({
+        where: { id: order.id },
+        data: { firebaseSynced: true, firebaseId: order.reference },
+      }).catch(() => {});
+    }
+  }).catch(() => {});
 
   // Initialize Payment with Gateway
   const initResult = await gateway.initializePayment(
@@ -115,6 +144,7 @@ export async function createOrder(params: CreateOrderParams) {
     networkName: order.network.name,
     bundleName: order.bundle.name,
     recipient: order.recipientPhone,
+    userId: order.userId,
   };
 }
 
@@ -129,7 +159,7 @@ export async function processPaymentSuccess(orderRef: string, gatewayRef?: strin
   }
 
   // Update order to PAID
-  await prisma.order.update({
+  const updatedOrder = await prisma.order.update({
     where: { id: order.id },
     data: {
       status: "PAID",
@@ -142,7 +172,28 @@ export async function processPaymentSuccess(orderRef: string, gatewayRef?: strin
         },
       },
     },
+    include: { network: true, bundle: true },
   });
+
+  // Sync update to Firebase
+  syncOrderToFirebase({
+    reference: updatedOrder.reference,
+    userId: updatedOrder.userId,
+    customerPhone: updatedOrder.customerPhone,
+    recipientPhone: updatedOrder.recipientPhone,
+    networkCode: updatedOrder.network.code,
+    networkName: updatedOrder.network.name,
+    bundleCode: updatedOrder.bundle.code,
+    bundleName: updatedOrder.bundle.name,
+    amountGhs: Number(updatedOrder.amountGhs),
+    status: updatedOrder.status,
+    paymentGateway: updatedOrder.paymentGateway,
+    gatewayReference: updatedOrder.gatewayReference,
+    dataProvider: updatedOrder.dataProvider,
+    providerReference: updatedOrder.providerReference,
+    paidAt: updatedOrder.paidAt?.toISOString() || null,
+    createdAt: updatedOrder.createdAt.toISOString(),
+  }).catch(() => {});
 
   // Fulfill data bundle
   await fulfillOrder(order.id);
@@ -170,12 +221,18 @@ export async function fulfillOrder(orderId: string) {
     order.reference
   );
 
+  let finalStatus = "FAILED";
+  let finalFulfilledAt: Date | null = null;
+  let finalFailureReason: string | null = null;
+
   if (result.success) {
+    finalStatus = "COMPLETED";
+    finalFulfilledAt = new Date();
     await prisma.order.update({
       where: { id: order.id },
       data: {
-        status: "COMPLETED",
-        fulfilledAt: new Date(),
+        status: finalStatus,
+        fulfilledAt: finalFulfilledAt,
         providerReference: result.reference,
         logs: {
           create: {
@@ -186,11 +243,12 @@ export async function fulfillOrder(orderId: string) {
       },
     });
   } else {
+    finalFailureReason = result.message;
     await prisma.order.update({
       where: { id: order.id },
       data: {
-        status: "FAILED",
-        failureReason: result.message,
+        status: finalStatus,
+        failureReason: finalFailureReason,
         providerReference: result.reference,
         logs: {
           create: {
@@ -201,4 +259,32 @@ export async function fulfillOrder(orderId: string) {
       },
     });
   }
+
+  // Push final state to Firebase
+  syncOrderToFirebase({
+    reference: order.reference,
+    userId: order.userId,
+    customerPhone: order.customerPhone,
+    recipientPhone: order.recipientPhone,
+    networkCode: order.network.code,
+    networkName: order.network.name,
+    bundleCode: order.bundle.code,
+    bundleName: order.bundle.name,
+    amountGhs: Number(order.amountGhs),
+    status: finalStatus,
+    paymentGateway: order.paymentGateway,
+    gatewayReference: order.gatewayReference,
+    dataProvider: order.dataProvider,
+    providerReference: result.reference || null,
+    paidAt: order.paidAt?.toISOString() || null,
+    fulfilledAt: finalFulfilledAt ? finalFulfilledAt.toISOString() : null,
+    createdAt: order.createdAt.toISOString(),
+  }).then(async (fb) => {
+    if (fb.synced) {
+      await prisma.order.update({
+        where: { id: order.id },
+        data: { firebaseSynced: true, firebaseId: order.reference },
+      }).catch(() => {});
+    }
+  }).catch(() => {});
 }
