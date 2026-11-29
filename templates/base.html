@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full bg-slate-50">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#2563EB">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>{% block title %}DataHub Ghana — Mobile Data Bundles{% endblock %}</title>
+  
+  <!-- Tailwind CSS via CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            brand: {
+              50: '#EFF6FF',
+              500: '#2563EB',
+              600: '#1D4ED8',
+              700: '#1E40AF',
+            },
+            mtn: '#FFCC00',
+            telecel: '#E60000',
+            at: '#005696',
+          }
+        }
+      }
+    }
+  </script>
+  
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  {% block head %}{% endblock %}
+</head>
+<body class="h-full flex flex-col text-slate-800 antialiased selection:bg-blue-200">
+
+  <!-- Mobile-Optimized Top Navbar -->
+  <header class="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-sm">
+    <div class="max-w-xl mx-auto px-4 h-14 flex items-center justify-between">
+      <!-- Brand Logo / Name -->
+      <a href="/" class="flex items-center gap-2.5">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-tr from-blue-700 to-indigo-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M13 10V3L4 14h7v7l9-11h-7z" />
+          </svg>
+        </div>
+        <div>
+          <div class="flex items-center gap-1.5">
+            <span class="font-extrabold text-base tracking-tight text-slate-900">{{ config.BRAND_NAME }}</span>
+            <span class="text-xs px-1.5 py-0.2 font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-md">GH 🇬🇭</span>
+          </div>
+          <p class="text-[10px] text-slate-500 font-medium leading-none">Instant Data Topups</p>
+        </div>
+      </a>
+
+      <!-- Quick Nav Links -->
+      <div class="flex items-center gap-2">
+        <a href="/admin" class="text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors">
+          Orders
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content Container -->
+  <main class="flex-1 max-w-xl w-full mx-auto pb-24">
+    {% block content %}{% endblock %}
+  </main>
+
+  <!-- Mobile Bottom Safe Area Padding -->
+  <div class="h-6"></div>
+
+  {% block scripts %}{% endblock %}
+</body>
+</html>
