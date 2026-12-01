@@ -1,31 +1,25 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import { getActiveNetworks } from "@/lib/firestore";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
-    const networks = await prisma.network.findMany({
-      where: { isActive: true },
-      orderBy: { displayOrder: "asc" },
-      select: {
-        id: true,
-        code: true,
-        name: true,
-        tagline: true,
-        primaryColor: true,
-        prefixes: true,
-      },
-    });
+    const networks = await getActiveNetworks();
 
     return NextResponse.json({
       success: true,
       networks: networks.map((net) => ({
-        ...net,
-        prefixes: net.prefixes.split(",").map((p) => p.trim()).filter(Boolean),
+        id: net.code,
+        code: net.code,
+        name: net.name,
+        tagline: net.tagline,
+        primaryColor: net.primaryColor,
+        prefixes: net.prefixes,
       })),
     });
   } catch (err) {
+    console.error("[api/networks]", err);
     return NextResponse.json(
       { success: false, error: "Failed to load networks" },
       { status: 500 }

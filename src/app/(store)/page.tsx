@@ -6,7 +6,7 @@ import Link from "next/link";
 import { detectNetwork } from "@/lib/phone";
 
 interface Bundle {
-  id: number;
+  id: string | number;
   code: string;
   name: string;
   volumeLabel: string;

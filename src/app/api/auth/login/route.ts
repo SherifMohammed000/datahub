@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import { findUserByEmail } from "@/lib/firestore";
 import { verifyPassword, setUserSession } from "@/lib/user-auth";
 
 export const dynamic = "force-dynamic";
@@ -15,11 +15,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const cleanEmail = String(email).trim().toLowerCase();
-    const user = await prisma.user.findUnique({
-      where: { email: cleanEmail },
-    });
-
+    const user = await findUserByEmail(String(email));
     if (!user) {
       return NextResponse.json(
         { success: false, error: "Invalid email or password." },
@@ -35,7 +31,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Establish session cookie
     await setUserSession(user);
 
     return NextResponse.json({
@@ -48,6 +43,7 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (err) {
+    console.error("[api/auth/login]", err);
     return NextResponse.json(
       { success: false, error: "Sign in error. Please try again." },
       { status: 500 }

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getUserSession } from "@/lib/user-auth";
-import { prisma } from "@/lib/db";
+import { findUserById } from "@/lib/firestore";
 
 export const dynamic = "force-dynamic";
 
@@ -11,16 +11,7 @@ export async function GET() {
   }
 
   try {
-    const user = await prisma.user.findUnique({
-      where: { id: session.id },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        phone: true,
-        createdAt: true,
-      },
-    });
+    const user = await findUserById(session.id);
 
     if (!user) {
       return NextResponse.json({ authenticated: false });
@@ -29,8 +20,11 @@ export async function GET() {
     return NextResponse.json({
       authenticated: true,
       user: {
-        ...user,
-        createdAt: user.createdAt.toISOString(),
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        phone: user.phone,
+        createdAt: user.createdAt,
       },
     });
   } catch {

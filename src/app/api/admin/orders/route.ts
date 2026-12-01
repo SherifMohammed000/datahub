@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAdmin } from "@/lib/admin-auth";
-import { prisma } from "@/lib/db";
+import { getAdminOrders } from "@/lib/firestore";
 import { fulfillOrder } from "@/lib/order-service";
 
 export const dynamic = "force-dynamic";
@@ -15,19 +15,7 @@ export async function GET(req: NextRequest) {
   const status = searchParams.get("status");
 
   try {
-    const orders = await prisma.order.findMany({
-      where: status ? { status } : undefined,
-      orderBy: { createdAt: "desc" },
-      take: 100,
-      include: {
-        network: true,
-        bundle: true,
-        logs: {
-          orderBy: { createdAt: "desc" },
-          take: 3,
-        },
-      },
-    });
+    const orders = await getAdminOrders(status);
 
     return NextResponse.json({
       success: true,
@@ -36,25 +24,25 @@ export async function GET(req: NextRequest) {
         reference: o.reference,
         customerPhone: o.customerPhone,
         recipientPhone: o.recipientPhone,
-        network: o.network.name,
-        networkCode: o.network.code,
-        bundle: o.bundle.name,
-        amountGhs: Number(o.amountGhs),
+        network: o.networkName,
+        networkCode: o.networkCode,
+        bundle: o.bundleName,
+        amountGhs: o.amountGhs,
         status: o.status,
         paymentGateway: o.paymentGateway,
         gatewayReference: o.gatewayReference,
         dataProvider: o.dataProvider,
         providerReference: o.providerReference,
         failureReason: o.failureReason,
-        createdAt: o.createdAt.toISOString(),
+        createdAt: o.createdAt,
       })),
     });
   } catch (err) {
+    console.error("[api/admin/orders]", err);
     return NextResponse.json({ success: false, error: "Failed to query orders" }, { status: 500 });
   }
 }
 
-// POST /api/admin/orders - Retry fulfillment of an order
 export async function POST(req: NextRequest) {
   const authenticated = await isAdmin();
   if (!authenticated) {
@@ -67,9 +55,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: "orderId is required" }, { status: 400 });
     }
 
-    await fulfillOrder(orderId);
+    await fulfillOrder(String(orderId));
     return NextResponse.json({ success: true, message: "Fulfillment retry dispatched" });
   } catch (err) {
+    console.error("[api/admin/orders retry]", err);
     return NextResponse.json({ success: false, error: "Retry action failed" }, { status: 500 });
   }
 }

@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
-import { syncOrderToFirebase } from "@/lib/firebase";
+import { findOrderByProviderOrRef, updateOrderRecord } from "@/lib/firestore";
 
 export const dynamic = "force-dynamic";
 
@@ -46,7 +45,6 @@ export async function POST(req: NextRequest) {
     const providerRef = data.reference ? String(data.reference) : null;
     const remoteStatus = String(data.status ?? "").toUpperCase();
 
-    // Acknowledge DataHubGH dashboard "Test Webhook" pings immediately with HTTP 200
     if (isTestWebhookPayload(req, payload, data, event, providerRef)) {
       return NextResponse.json(
         { ok: true, status: "test_acknowledged", event: event || "test" },
@@ -54,22 +52,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const order = await prisma.order.findFirst({
-      where: {
-        OR: [{ providerReference: providerRef! }, { reference: providerRef! }],
-      },
-      include: { network: true, bundle: true },
-    });
+    const order = await findOrderByProviderOrRef(providerRef!);
 
     if (!order) {
-      // Return 200 so unknown/test references do not trigger endless retries
       return NextResponse.json(
         { ok: true, status: "ignored", message: "Order reference not found" },
         { status: 200 }
       );
     }
 
-    // Idempotency check
     if (order.status === "COMPLETED" || order.status === "FAILED") {
       return NextResponse.json(
         { ok: true, status: "already_finalized", orderStatus: order.status },
@@ -85,7 +76,7 @@ export async function POST(req: NextRequest) {
 
     if (remoteStatus === "SUCCESSFUL" || remoteStatus === "COMPLETED") {
       nextStatus = "COMPLETED";
-      fulfilledAt = new Date();
+      fulfilledAt = new Date().toISOString();
       logEvent = "WEBHOOK_FULFILLMENT_SUCCESS";
       logDetails = `DataHubGH confirmed delivery for ref ${providerRef}`;
     } else if (["FAILED", "CANCELLED", "REFUNDED"].includes(remoteStatus)) {
@@ -95,56 +86,26 @@ export async function POST(req: NextRequest) {
       logDetails = `DataHubGH reported ${remoteStatus} for ref ${providerRef}`;
     }
 
-    const updated = await prisma.order.update({
-      where: { id: order.id },
-      data: {
+    const updated = await updateOrderRecord(
+      order.reference,
+      {
         status: nextStatus,
         fulfilledAt,
         failureReason,
-        logs: {
-          create: {
-            event: logEvent,
-            details: logDetails,
-          },
-        },
       },
-      include: { network: true, bundle: true },
-    });
-
-    // Sync updated state to Firebase
-    syncOrderToFirebase({
-      reference: updated.reference,
-      userId: updated.userId,
-      customerPhone: updated.customerPhone,
-      recipientPhone: updated.recipientPhone,
-      networkCode: updated.network.code,
-      networkName: updated.network.name,
-      bundleCode: updated.bundle.code,
-      bundleName: updated.bundle.name,
-      amountGhs: Number(updated.amountGhs),
-      status: updated.status,
-      paymentGateway: updated.paymentGateway,
-      gatewayReference: updated.gatewayReference,
-      dataProvider: updated.dataProvider,
-      providerReference: updated.providerReference,
-      paidAt: updated.paidAt?.toISOString() ?? null,
-      fulfilledAt: updated.fulfilledAt?.toISOString() ?? null,
-      createdAt: updated.createdAt.toISOString(),
-    })
-      .then(async (fb) => {
-        if (fb.synced) {
-          await prisma.order
-            .update({
-              where: { id: updated.id },
-              data: { firebaseSynced: true, firebaseId: updated.reference },
-            })
-            .catch(() => {});
-        }
-      })
-      .catch(() => {});
+      {
+        event: logEvent,
+        details: logDetails,
+      }
+    );
 
     return NextResponse.json(
-      { ok: true, status: "processed", orderReference: updated.reference, orderStatus: updated.status },
+      {
+        ok: true,
+        status: "processed",
+        orderReference: updated?.reference ?? order.reference,
+        orderStatus: updated?.status ?? nextStatus,
+      },
       { status: 200 }
     );
   } catch (err) {
@@ -153,7 +114,7 @@ export async function POST(req: NextRequest) {
       {
         ok: false,
         message: "Webhook processing error",
-        hint: "Check DATABASE_URL and ensure Prisma schema is pushed to PostgreSQL.",
+        hint: "Verify Firebase Firestore service account credentials in Vercel Environment Variables.",
       },
       { status: 500 }
     );

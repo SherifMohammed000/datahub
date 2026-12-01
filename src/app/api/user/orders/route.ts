@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getUserSession } from "@/lib/user-auth";
-import { prisma } from "@/lib/db";
+import { getOrdersByUserId } from "@/lib/firestore";
 import { priceLabel, volumeLabel } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
@@ -12,14 +12,7 @@ export async function GET() {
   }
 
   try {
-    const orders = await prisma.order.findMany({
-      where: { userId: session.id },
-      orderBy: { createdAt: "desc" },
-      include: {
-        network: true,
-        bundle: true,
-      },
-    });
+    const orders = await getOrdersByUserId(session.id);
 
     return NextResponse.json({
       success: true,
@@ -28,21 +21,22 @@ export async function GET() {
         reference: o.reference,
         recipientPhone: o.recipientPhone,
         customerPhone: o.customerPhone,
-        network: o.network.name,
-        networkCode: o.network.code,
-        bundle: o.bundle.name,
-        volumeLabel: volumeLabel(o.bundle.dataAmountMb),
-        amountGhs: Number(o.amountGhs),
-        amountFormatted: priceLabel(Number(o.amountGhs)),
+        network: o.networkName,
+        networkCode: o.networkCode,
+        bundle: o.bundleName,
+        volumeLabel: volumeLabel(o.dataAmountMb),
+        amountGhs: o.amountGhs,
+        amountFormatted: priceLabel(o.amountGhs),
         status: o.status,
         paymentGateway: o.paymentGateway,
         dataProvider: o.dataProvider,
         firebaseSynced: o.firebaseSynced,
         firebaseId: o.firebaseId,
-        createdAt: o.createdAt.toISOString(),
+        createdAt: o.createdAt,
       })),
     });
   } catch (err) {
+    console.error("[api/user/orders]", err);
     return NextResponse.json(
       { success: false, error: "Failed to fetch purchase history" },
       { status: 500 }

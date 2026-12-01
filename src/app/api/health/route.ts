@@ -1,35 +1,44 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import { ensureCatalogSeeded, getFirestoreDb, isFirebaseConfigured } from "@/lib/firestore";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
+  if (!isFirebaseConfigured()) {
+    return NextResponse.json(
+      {
+        ok: false,
+        db: "not_configured",
+        hint: "Set FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVATE_KEY (or FIREBASE_SERVICE_ACCOUNT_JSON) in Vercel Environment Variables.",
+      },
+      { status: 500 }
+    );
+  }
+
   try {
-    const [networksCount, bundlesCount] = await Promise.all([
-      prisma.network.count(),
-      prisma.bundle.count(),
+    await ensureCatalogSeeded();
+    const db = getFirestoreDb();
+    const [networksSnap, bundlesSnap] = await Promise.all([
+      db.collection("networks").get(),
+      db.collection("bundles").get(),
     ]);
 
     return NextResponse.json({
       ok: true,
-      db: "connected",
-      networksCount,
-      bundlesCount,
+      db: "firestore_connected",
+      networksCount: networksSnap.size,
+      bundlesCount: bundlesSnap.size,
       dataProvider: process.env.DATA_PROVIDER ?? "mock",
       paymentGateway: process.env.PAYMENT_GATEWAY ?? "mock",
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Database connection error";
-    const isLocalhost = (process.env.DATABASE_URL ?? "").includes("localhost");
-
+    const message = err instanceof Error ? err.message : "Firestore connection error";
     return NextResponse.json(
       {
         ok: false,
         db: "error",
-        hint: isLocalhost
-          ? "DATABASE_URL is pointing to localhost. Set a cloud PostgreSQL DATABASE_URL in Vercel Environment Variables and run `npx prisma db push` + `node prisma/seed.js`."
-          : "Check DATABASE_URL in Vercel Environment Variables and run `npx prisma db push` + `node prisma/seed.js`.",
-        errorCode: message.split("\n").slice(-1)[0]?.slice(0, 140),
+        hint: "Check your Firebase Service Account credentials and make sure Cloud Firestore is enabled in your Firebase project.",
+        errorCode: message.slice(0, 180),
       },
       { status: 500 }
     );

@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import { findUserByEmail, createUserRecord } from "@/lib/firestore";
 import { hashPassword, setUserSession } from "@/lib/user-auth";
-import { syncUserToFirebase } from "@/lib/firebase";
 
 export const dynamic = "force-dynamic";
 
@@ -31,11 +30,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Check if user already exists
-    const existing = await prisma.user.findUnique({
-      where: { email: cleanEmail },
-    });
-
+    const existing = await findUserByEmail(cleanEmail);
     if (existing) {
       return NextResponse.json(
         { success: false, error: "An account with this email already exists. Please sign in." },
@@ -43,28 +38,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Hash password and create user
     const passwordHash = hashPassword(String(password));
-    const user = await prisma.user.create({
-      data: {
-        name: String(name).trim(),
-        email: cleanEmail,
-        phone: phone ? String(phone).trim() : null,
-        passwordHash,
-      },
+    const user = await createUserRecord({
+      name: String(name),
+      email: cleanEmail,
+      phone: phone ? String(phone).trim() : null,
+      passwordHash,
     });
 
-    // Establish session cookie
     await setUserSession(user);
-
-    // Sync user profile to Firebase
-    syncUserToFirebase({
-      id: user.id,
-      name: user.name,
-      email: user.email,
-      phone: user.phone,
-      createdAt: user.createdAt.toISOString(),
-    }).catch(() => {});
 
     return NextResponse.json({
       success: true,
@@ -76,6 +58,7 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (err) {
+    console.error("[api/auth/register]", err);
     return NextResponse.json(
       { success: false, error: "Failed to create account. Please try again." },
       { status: 500 }

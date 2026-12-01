@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import { getNetworkWithBundles } from "@/lib/firestore";
 import { volumeLabel, priceLabel } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
@@ -9,45 +9,38 @@ export async function GET(req: NextRequest) {
   const networkCode = (searchParams.get("network") ?? "mtn").toLowerCase();
 
   try {
-    const network = await prisma.network.findUnique({
-      where: { code: networkCode },
-      include: {
-        bundles: {
-          where: { isActive: true },
-          orderBy: [{ displayOrder: "asc" }, { dataAmountMb: "asc" }],
-        },
-      },
-    });
+    const result = await getNetworkWithBundles(networkCode);
 
-    if (!network) {
+    if (!result) {
       return NextResponse.json(
         { success: false, error: `Network '${networkCode}' not found` },
         { status: 404 }
       );
     }
 
-    const bundles = network.bundles.map((b) => ({
+    const bundles = result.bundles.map((b) => ({
       id: b.id,
       code: b.code,
       name: b.name,
       volumeLabel: volumeLabel(b.dataAmountMb),
       dataAmountMb: b.dataAmountMb,
       validity: b.validity,
-      priceGhs: Number(b.priceGhs),
-      priceFormatted: priceLabel(Number(b.priceGhs)),
+      priceGhs: b.priceGhs,
+      priceFormatted: priceLabel(b.priceGhs),
       isPopular: b.isPopular,
     }));
 
     return NextResponse.json({
       success: true,
       network: {
-        code: network.code,
-        name: network.name,
-        primaryColor: network.primaryColor,
+        code: result.network.code,
+        name: result.network.name,
+        primaryColor: result.network.primaryColor,
       },
       bundles,
     });
   } catch (err) {
+    console.error("[api/bundles]", err);
     return NextResponse.json(
       { success: false, error: "Failed to fetch bundle packages" },
       { status: 500 }

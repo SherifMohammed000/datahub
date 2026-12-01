@@ -46,7 +46,7 @@ export default function AdminLayout({
             </div>
             <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700 text-slate-300">
               <span className="w-2 h-2 rounded-full bg-blue-400" />
-              <span>DB: <strong>PostgreSQL</strong></span>
+              <span>DB: <strong>Firestore</strong></span>
             </div>
           </div>
 

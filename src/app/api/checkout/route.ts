@@ -6,7 +6,6 @@ import { getUserSession } from "@/lib/user-auth";
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
-  // 1. Rate-limit checkout: identify client by IP or forwarded header
   const ip =
     req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
     req.headers.get("x-real-ip") ??
@@ -39,7 +38,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Check if user is logged in
     const userSession = await getUserSession();
 
     const proto = req.headers.get("x-forwarded-proto") ?? "http";
@@ -47,7 +45,7 @@ export async function POST(req: NextRequest) {
     const callbackUrl = `${proto}://${host}/order/CALLBACK_REF`;
 
     const result = await createOrder({
-      bundleId: Number(bundleId),
+      bundleId: String(bundleId),
       customerPhone: String(customerPhone),
       recipientPhone: recipientPhone ? String(recipientPhone) : undefined,
       callbackUrl,
@@ -74,6 +72,7 @@ export async function POST(req: NextRequest) {
       userId: result.userId,
     });
   } catch (err) {
+    console.error("[api/checkout]", err);
     return NextResponse.json(
       { success: false, error: "Internal server error processing checkout" },
       { status: 500 }

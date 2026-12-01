@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import { getOrderByReference } from "@/lib/firestore";
 import { priceLabel, volumeLabel } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
@@ -11,17 +11,7 @@ export async function GET(
   const { ref } = params;
 
   try {
-    const order = await prisma.order.findUnique({
-      where: { reference: ref },
-      include: {
-        network: true,
-        bundle: true,
-        logs: {
-          orderBy: { createdAt: "desc" },
-          take: 10,
-        },
-      },
-    });
+    const order = await getOrderByReference(ref);
 
     if (!order) {
       return NextResponse.json(
@@ -38,34 +28,31 @@ export async function GET(
         customerPhone: order.customerPhone,
         recipientPhone: order.recipientPhone,
         status: order.status,
-        amountGhs: Number(order.amountGhs),
-        amountFormatted: priceLabel(Number(order.amountGhs)),
+        amountGhs: order.amountGhs,
+        amountFormatted: priceLabel(order.amountGhs),
         paymentGateway: order.paymentGateway,
         gatewayReference: order.gatewayReference,
         dataProvider: order.dataProvider,
         providerReference: order.providerReference,
         failureReason: order.failureReason,
-        paidAt: order.paidAt?.toISOString() ?? null,
-        fulfilledAt: order.fulfilledAt?.toISOString() ?? null,
-        createdAt: order.createdAt.toISOString(),
+        paidAt: order.paidAt,
+        fulfilledAt: order.fulfilledAt,
+        createdAt: order.createdAt,
         network: {
-          code: order.network.code,
-          name: order.network.name,
-          primaryColor: order.network.primaryColor,
+          code: order.networkCode,
+          name: order.networkName,
+          primaryColor: order.networkPrimaryColor,
         },
         bundle: {
-          name: order.bundle.name,
-          volumeLabel: volumeLabel(order.bundle.dataAmountMb),
-          validity: order.bundle.validity,
+          name: order.bundleName,
+          volumeLabel: volumeLabel(order.dataAmountMb),
+          validity: order.bundleValidity,
         },
-        logs: order.logs.map((log) => ({
-          event: log.event,
-          details: log.details,
-          createdAt: log.createdAt.toISOString(),
-        })),
+        logs: order.logs.slice(0, 10),
       },
     });
   } catch (err) {
+    console.error("[api/orders/ref]", err);
     return NextResponse.json(
       { success: false, error: "Failed to fetch order status" },
       { status: 500 }
