@@ -225,7 +225,7 @@ export async function fulfillOrder(orderId: string) {
   let finalFulfilledAt: Date | null = null;
   let finalFailureReason: string | null = null;
 
-  if (result.success) {
+  if (result.success && result.status === "COMPLETED") {
     finalStatus = "COMPLETED";
     finalFulfilledAt = new Date();
     await prisma.order.update({
@@ -238,6 +238,21 @@ export async function fulfillOrder(orderId: string) {
           create: {
             event: "FULFILLMENT_SUCCESS",
             details: `Provider: ${result.message} (Ref: ${result.reference})`,
+          },
+        },
+      },
+    });
+  } else if (result.success) {
+    finalStatus = "PROCESSING";
+    await prisma.order.update({
+      where: { id: order.id },
+      data: {
+        status: finalStatus,
+        providerReference: result.reference,
+        logs: {
+          create: {
+            event: "FULFILLMENT_DISPATCHED",
+            details: `Dispatched to ${order.dataProvider}: ${result.message} (Ref: ${result.reference})`,
           },
         },
       },
