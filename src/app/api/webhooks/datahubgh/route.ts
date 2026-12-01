@@ -8,26 +8,55 @@ export async function GET() {
   return NextResponse.json({ ok: true, endpoint: "datahubgh-webhook" }, { status: 200 });
 }
 
+function isTestWebhookPayload(
+  req: NextRequest,
+  payload: Record<string, unknown>,
+  data: Record<string, unknown>,
+  event: string,
+  providerRef: string | null
+): boolean {
+  if (!providerRef) return true;
+  if (req.headers.get("x-webhook-test")) return true;
+  if (event.toLowerCase().includes("test")) return true;
+  if (Boolean(payload.test || payload.isTest || data.test || data.isTest)) return true;
+
+  const refUpper = providerRef.toUpperCase();
+  if (
+    refUpper.includes("TEST") ||
+    refUpper.startsWith("GN_12345") ||
+    refUpper.startsWith("SAMPLE")
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 export async function POST(req: NextRequest) {
   try {
-    const payload = await req.json().catch(() => null);
+    const payload = (await req.json().catch(() => null)) as Record<string, unknown> | null;
     if (!payload || typeof payload !== "object") {
       return NextResponse.json({ ok: false, message: "Invalid JSON payload" }, { status: 400 });
     }
 
     const event = String(payload.event ?? req.headers.get("x-webhook-event") ?? "");
-    const data = payload.data ?? {};
+    const data = (
+      payload.data && typeof payload.data === "object" ? payload.data : {}
+    ) as Record<string, unknown>;
     const providerRef = data.reference ? String(data.reference) : null;
     const remoteStatus = String(data.status ?? "").toUpperCase();
 
-    // Handle DataHubGH dashboard "Test Webhook" ping gracefully with HTTP 200
-    if (!providerRef || event === "webhook.test") {
-      return NextResponse.json({ ok: true, status: "test_acknowledged" }, { status: 200 });
+    // Acknowledge DataHubGH dashboard "Test Webhook" pings immediately with HTTP 200
+    if (isTestWebhookPayload(req, payload, data, event, providerRef)) {
+      return NextResponse.json(
+        { ok: true, status: "test_acknowledged", event: event || "test" },
+        { status: 200 }
+      );
     }
 
     const order = await prisma.order.findFirst({
       where: {
-        OR: [{ providerReference: providerRef }, { reference: providerRef }],
+        OR: [{ providerReference: providerRef! }, { reference: providerRef! }],
       },
       include: { network: true, bundle: true },
     });
@@ -119,8 +148,13 @@ export async function POST(req: NextRequest) {
       { status: 200 }
     );
   } catch (err) {
+    console.error("[datahubgh webhook error]", err);
     return NextResponse.json(
-      { ok: false, message: "Webhook processing error" },
+      {
+        ok: false,
+        message: "Webhook processing error",
+        hint: "Check DATABASE_URL and ensure Prisma schema is pushed to PostgreSQL.",
+      },
       { status: 500 }
     );
   }
