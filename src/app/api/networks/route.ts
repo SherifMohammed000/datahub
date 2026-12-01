@@ -10,12 +10,14 @@ export async function GET() {
     return NextResponse.json({
       success: true,
       networks: networks.map((net) => ({
-        id: net.code,
+        id: net.networkKey,
         code: net.code,
+        networkKey: net.networkKey,
         name: net.name,
         tagline: net.tagline,
         primaryColor: net.primaryColor,
         prefixes: net.prefixes,
+        requiresVerify: net.requiresVerify,
       })),
     });
   } catch (err) {

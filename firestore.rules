@@ -1,0 +1,30 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Server-only collections: deny all direct client SDK reads and writes.
+    // All backend reads/writes go through Next.js API routes using firebase-admin.
+    match /orders/{document=**} {
+      allow read, write: if false;
+    }
+    match /users/{document=**} {
+      allow read, write: if false;
+    }
+    match /provider_state/{document=**} {
+      allow read, write: if false;
+    }
+    match /provider_call_logs/{document=**} {
+      allow read, write: if false;
+    }
+    match /provider_rate_limits/{document=**} {
+      allow read, write: if false;
+    }
+
+    // Public catalog is served through /api/networks and /api/bundles (no costPrice exposed).
+    match /networks/{document=**} {
+      allow read, write: if false;
+    }
+    match /bundles/{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

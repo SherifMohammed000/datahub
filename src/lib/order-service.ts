@@ -7,6 +7,7 @@ import {
   createOrderRecord,
   getOrderByReference,
   updateOrderRecord,
+  claimOrderForDelivery,
   type OrderRecord,
 } from "./firestore";
 
@@ -40,38 +41,76 @@ export async function createOrder(params: CreateOrderParams) {
   const gateway = getGateway();
   const provider = getProvider();
   const orderRef = generateRef("ORD");
-  const now = new Date().toISOString();
 
+  // Pre-payment verification for MTN ("YELLO") and MTN XPRESS ("mtn_xpress")
+  if (
+    (network.networkKey === "YELLO" || network.networkKey === "mtn_xpress") &&
+    provider.verifyNumber
+  ) {
+    const verifyRes = await provider.verifyNumber(
+      network.networkKey,
+      validRecipient.clean,
+      true,
+      orderRef
+    );
+
+    // TODO: MTN beneficiary approval step (/beneficiaries) pending docs confirmation.
+    // Do NOT call /beneficiaries until request/response format is confirmed.
+    if (!verifyRes.success || !verifyRes.verified) {
+      return {
+        ok: false,
+        error: verifyRes.friendlyMessage,
+        beneficiaryNotConfigured: true,
+      };
+    }
+  }
+
+  const now = new Date().toISOString();
   const order: OrderRecord = {
     id: orderRef,
     reference: orderRef,
     userId: userId || null,
     customerPhone: validPayer.clean,
     recipientPhone: validRecipient.clean,
-    networkCode: network.code,
+    networkKey: network.networkKey,
     networkName: network.name,
     networkPrimaryColor: network.primaryColor,
     bundleId: bundle.id,
     bundleCode: bundle.code,
     bundleName: bundle.name,
+    capacity: bundle.capacity,
     dataAmountMb: bundle.dataAmountMb,
     bundleValidity: bundle.validity,
-    amountGhs: bundle.priceGhs,
-    status: "PENDING",
+    costPrice: bundle.costPrice,
+    sellingPrice: bundle.sellingPrice,
+    amountGhs: bundle.sellingPrice,
+    status: "PENDING_PAYMENT",
+    providerStatus: null,
+    providerOrderNumber: null,
+    providerReference: null,
     paymentGateway: gateway.name,
     gatewayReference: null,
     paidAt: null,
     dataProvider: provider.name,
-    providerReference: null,
+    dispatchedAt: null,
     fulfilledAt: null,
+    deliveryDispatched: false,
+    deliveryAttempts: 0,
+    customerRefundStatus: "NONE",
+    customerRefundReference: null,
+    providerRefundStatus: "NONE",
+    needsAdminAttention: false,
+    isStuck: false,
+    flagReason: null,
+    customerMessage: "Awaiting Mobile Money payment confirmation.",
     failureReason: null,
     firebaseSynced: true,
     firebaseId: orderRef,
     logs: [
       {
         event: "ORDER_CREATED",
-        details: `Order created for ${validRecipient.clean} (${network.name} ${bundle.name})${
-          userId ? ` - Linked to User Account ${userId}` : " - Direct Purchase"
+        details: `Order created for ${validRecipient.clean} (${network.name} ${bundle.capacity}GB)${
+          userId ? ` - User ${userId}` : " - Guest"
         }`,
         createdAt: now,
       },
@@ -87,7 +126,7 @@ export async function createOrder(params: CreateOrderParams) {
     order.reference,
     order.amountGhs,
     order.customerPhone,
-    order.networkCode,
+    order.networkKey,
     callbackUrl
   );
 
@@ -97,13 +136,14 @@ export async function createOrder(params: CreateOrderParams) {
       {
         status: "FAILED",
         failureReason: initResult.instructions,
+        customerMessage: "Payment could not be initialized. Please try again.",
       },
       {
         event: "PAYMENT_INIT_FAILED",
         details: initResult.instructions,
       }
     );
-    return { ok: false, error: initResult.instructions, reference: order.reference };
+    return { ok: false, error: "Payment could not be initialized. Please try again.", reference: order.reference };
   }
 
   await updateOrderRecord(
@@ -117,7 +157,6 @@ export async function createOrder(params: CreateOrderParams) {
     }
   );
 
-  // In Mock gateway mode, automatically verify & trigger fulfillment
   if (gateway.name === "mock") {
     await processPaymentSuccess(order.reference, initResult.gatewayReference);
   }
@@ -138,7 +177,10 @@ export async function createOrder(params: CreateOrderParams) {
 
 export async function processPaymentSuccess(orderRef: string, gatewayRef?: string) {
   const order = await getOrderByReference(orderRef);
-  if (!order || order.status === "COMPLETED" || order.status === "PROCESSING") {
+  if (!order) return;
+
+  // Idempotency: ignore if already beyond PENDING_PAYMENT
+  if (order.status !== "PENDING_PAYMENT") {
     return;
   }
 
@@ -148,6 +190,7 @@ export async function processPaymentSuccess(orderRef: string, gatewayRef?: strin
       status: "PAID",
       paidAt: new Date().toISOString(),
       gatewayReference: gatewayRef ?? order.gatewayReference,
+      customerMessage: "Payment confirmed. Dispatching your data bundle...",
     },
     {
       event: "PAYMENT_CONFIRMED",
@@ -155,61 +198,234 @@ export async function processPaymentSuccess(orderRef: string, gatewayRef?: strin
     }
   );
 
-  await fulfillOrder(order.reference);
+  await fulfillOrder(order.reference, false);
 }
 
-export async function fulfillOrder(orderRef: string) {
+/**
+ * Refund customer payment via the payment gateway (independent of provider wallet refund).
+ */
+export async function refundCustomerViaGateway(
+  orderRef: string,
+  reason = "Order fulfillment failed"
+): Promise<{ ok: boolean; status: string; message: string }> {
   const order = await getOrderByReference(orderRef);
-  if (!order) return;
+  if (!order) return { ok: false, status: "FAILED", message: "Order not found" };
 
-  await updateOrderRecord(order.reference, { status: "PROCESSING" });
+  if (order.customerRefundStatus === "REFUNDED") {
+    return { ok: true, status: "REFUNDED", message: "Customer already refunded" };
+  }
+
+  if (!order.gatewayReference || !order.paidAt) {
+    return { ok: false, status: "FAILED", message: "No confirmed gateway payment to refund" };
+  }
+
+  const gateway = getGateway(order.paymentGateway);
+  const res = await gateway.refundPayment(order.gatewayReference, order.amountGhs, reason);
+
+  const nextRefundStatus = res.success
+    ? res.status === "REFUNDED"
+      ? "REFUNDED"
+      : "PENDING"
+    : "FAILED";
+
+  await updateOrderRecord(
+    order.reference,
+    {
+      customerRefundStatus: nextRefundStatus,
+      customerRefundReference: res.refundReference ?? order.customerRefundReference,
+      customerMessage: res.success
+        ? "Your payment is being refunded to your wallet."
+        : order.customerMessage,
+    },
+    {
+      event: res.success ? "CUSTOMER_REFUND_INITIATED" : "CUSTOMER_REFUND_FAILED",
+      details: res.message,
+    }
+  );
+
+  return { ok: res.success, status: nextRefundStatus, message: res.message };
+}
+
+/**
+ * Attempt provider-side wallet refund (currently blocked/placeholder until /refund format is confirmed).
+ */
+export async function refundProviderViaClient(
+  orderRef: string
+): Promise<{ ok: boolean; notConfigured?: boolean; message: string }> {
+  const order = await getOrderByReference(orderRef);
+  if (!order) return { ok: false, message: "Order not found" };
+
+  const provider = getProvider(order.dataProvider);
+  if (!provider.refundOrder) {
+    return { ok: false, notConfigured: true, message: "Provider refund not supported." };
+  }
+
+  const ref = order.providerReference || order.providerOrderNumber || order.reference;
+  const res = await provider.refundOrder(ref);
+
+  if (res.notConfigured) {
+    return { ok: false, notConfigured: true, message: res.message };
+  }
+
+  await updateOrderRecord(
+    order.reference,
+    {
+      providerRefundStatus: res.success ? "REFUNDED" : "FAILED",
+    },
+    {
+      event: res.success ? "PROVIDER_REFUND_SUCCESS" : "PROVIDER_REFUND_FAILED",
+      details: res.message,
+    }
+  );
+
+  return { ok: res.success, message: res.message };
+}
+
+/**
+ * Idempotent delivery dispatch to the active data provider.
+ */
+export async function fulfillOrder(orderRef: string, allowRetryFromFailed = false) {
+  const { claimed, order } = await claimOrderForDelivery(orderRef, allowRetryFromFailed);
+  if (!claimed || !order) {
+    return { ok: false, skipped: true, message: "Order already dispatched or in final state." };
+  }
 
   const provider = getProvider(order.dataProvider);
   const result = await provider.fulfillBundle(
     order.recipientPhone,
-    order.networkCode,
+    order.networkKey,
     order.bundleCode,
     order.dataAmountMb,
-    order.reference
+    order.reference,
+    order.capacity
   );
 
+  // 1. Immediate synchronous completion (e.g. mock provider)
   if (result.success && result.status === "COMPLETED") {
     await updateOrderRecord(
       order.reference,
       {
-        status: "COMPLETED",
+        status: "DELIVERED",
+        providerStatus: "SUCCESSFUL",
+        providerOrderNumber: result.orderNumber ?? order.providerOrderNumber,
+        providerReference: result.reference ?? order.providerReference,
         fulfilledAt: new Date().toISOString(),
-        providerReference: result.reference ?? null,
+        needsAdminAttention: false,
+        isStuck: false,
+        flagReason: null,
+        customerMessage: "Your data bundle has been delivered!",
       },
       {
         event: "FULFILLMENT_SUCCESS",
-        details: `Provider: ${result.message} (Ref: ${result.reference})`,
+        details: `Provider ${order.dataProvider} delivered (Ref: ${result.reference})`,
       }
     );
-  } else if (result.success) {
+    return { ok: true, status: "DELIVERED" };
+  }
+
+  // 2. Async in-progress (DataHubGH returned INITIATED / PENDING / PROCESSING)
+  if (result.success) {
     await updateOrderRecord(
       order.reference,
       {
-        status: "PROCESSING",
-        providerReference: result.reference ?? null,
+        status: "DELIVERING",
+        providerStatus: result.message || "PROCESSING",
+        providerOrderNumber: result.orderNumber ?? order.providerOrderNumber,
+        providerReference: result.reference ?? order.providerReference,
+        customerMessage: "Your data bundle is being processed and will arrive shortly.",
       },
       {
         event: "FULFILLMENT_DISPATCHED",
-        details: `Dispatched to ${order.dataProvider}: ${result.message} (Ref: ${result.reference})`,
+        details: `OrderNumber: ${result.orderNumber ?? "N/A"}, Ref: ${result.reference ?? "N/A"} (${result.message})`,
       }
     );
-  } else {
+    return { ok: true, status: "DELIVERING" };
+  }
+
+  // 3. Rate limited (429 / local rate limit) -> mark QUEUED, release deliveryDispatched lock
+  if (result.errorCategory === "RATE_LIMIT") {
+    await updateOrderRecord(
+      order.reference,
+      {
+        status: "QUEUED",
+        deliveryDispatched: false,
+        customerMessage:
+          result.friendlyMessage ||
+          "High traffic right now — your paid order is queued and will be delivered shortly.",
+      },
+      {
+        event: "ORDER_QUEUED_RATE_LIMIT",
+        details: result.message,
+      }
+    );
+    return { ok: false, queued: true, status: "QUEUED" };
+  }
+
+  // 4. Post-payment 422 -> refund customer through payment gateway & flag order
+  if (result.errorCategory === "UNVERIFIED_RECIPIENT") {
+    await updateOrderRecord(
+      order.reference,
+      {
+        status: "FAILED",
+        providerStatus: "FAILED",
+        failureReason: result.message,
+        needsAdminAttention: true,
+        flagReason: "Post-payment 422: MTN recipient not on beneficiary list. Customer refund triggered.",
+        customerMessage:
+          "This MTN number is not eligible on our beneficiary list. A refund has been initiated to your payment wallet.",
+      },
+      {
+        event: "FULFILLMENT_422_UNVERIFIED",
+        details: result.message,
+      }
+    );
+    await refundCustomerViaGateway(order.reference, "MTN recipient 422 unverified");
+    return { ok: false, status: "FAILED" };
+  }
+
+  // 5. HTTP 500 / Timeout -> ambiguous state, flag admin to verify before retry so nothing delivers twice
+  if (result.errorCategory === "SERVER_ERROR" || result.errorCategory === "TIMEOUT") {
     await updateOrderRecord(
       order.reference,
       {
         status: "FAILED",
         failureReason: result.message,
-        providerReference: result.reference ?? null,
+        needsAdminAttention: true,
+        flagReason:
+          "Ambiguous 500/Timeout — check DataHubGH dashboard to confirm whether purchase went through before retrying.",
+        customerMessage:
+          "We are verifying your delivery status with the provider. Please check back shortly.",
       },
       {
-        event: "FULFILLMENT_FAILED",
-        details: `Provider error: ${result.message}`,
+        event: "FULFILLMENT_AMBIGUOUS_ERROR",
+        details: result.message,
       }
     );
+    return { ok: false, status: "FAILED" };
   }
+
+  // 6. Auth (401/403) / Bad Request (400) / Other failures -> Flag admin, never auto-retry
+  await updateOrderRecord(
+    order.reference,
+    {
+      status: "FAILED",
+      providerStatus: "FAILED",
+      failureReason: result.message,
+      needsAdminAttention: true,
+      flagReason:
+        result.errorCategory === "AUTH"
+          ? "Provider Auth Error (401/403) — check API key; never auto-retry."
+          : result.errorCategory === "BAD_REQUEST"
+          ? "Provider 400 Bad Request — fix request parameters; never retry unchanged."
+          : result.message,
+      customerMessage:
+        result.friendlyMessage ||
+        "We could not complete delivery right now. Our team has been notified.",
+    },
+    {
+      event: "FULFILLMENT_FAILED",
+      details: result.message,
+    }
+  );
+  return { ok: false, status: "FAILED" };
 }

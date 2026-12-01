@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAdmin } from "@/lib/admin-auth";
-import { getAdminOrders } from "@/lib/firestore";
-import { fulfillOrder } from "@/lib/order-service";
+import { getAdminOrders, flagStuckOrders } from "@/lib/firestore";
+import {
+  fulfillOrder,
+  refundCustomerViaGateway,
+  refundProviderViaClient,
+} from "@/lib/order-service";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +19,7 @@ export async function GET(req: NextRequest) {
   const status = searchParams.get("status");
 
   try {
+    await flagStuckOrders(30);
     const orders = await getAdminOrders(status);
 
     return NextResponse.json({
@@ -25,14 +30,25 @@ export async function GET(req: NextRequest) {
         customerPhone: o.customerPhone,
         recipientPhone: o.recipientPhone,
         network: o.networkName,
-        networkCode: o.networkCode,
+        networkCode: o.networkKey,
         bundle: o.bundleName,
+        capacity: o.capacity,
+        costPrice: o.costPrice,
+        sellingPrice: o.sellingPrice,
         amountGhs: o.amountGhs,
         status: o.status,
+        providerStatus: o.providerStatus,
+        providerOrderNumber: o.providerOrderNumber,
+        providerReference: o.providerReference,
         paymentGateway: o.paymentGateway,
         gatewayReference: o.gatewayReference,
         dataProvider: o.dataProvider,
-        providerReference: o.providerReference,
+        customerRefundStatus: o.customerRefundStatus,
+        customerRefundReference: o.customerRefundReference,
+        providerRefundStatus: o.providerRefundStatus,
+        needsAdminAttention: o.needsAdminAttention,
+        isStuck: o.isStuck,
+        flagReason: o.flagReason,
         failureReason: o.failureReason,
         createdAt: o.createdAt,
       })),
@@ -43,6 +59,13 @@ export async function GET(req: NextRequest) {
   }
 }
 
+/**
+ * POST /api/admin/orders
+ * Supported actions:
+ * - "retry": Retry delivery for FAILED / QUEUED order (idempotency locked)
+ * - "refund_customer": Refund customer through payment gateway
+ * - "refund_provider": Provider wallet refund (disabled/not configured until /refund docs confirmed)
+ */
 export async function POST(req: NextRequest) {
   const authenticated = await isAdmin();
   if (!authenticated) {
@@ -50,15 +73,38 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const { orderId } = await req.json();
+    const { orderId, action = "retry", reason } = await req.json();
     if (!orderId) {
       return NextResponse.json({ success: false, error: "orderId is required" }, { status: 400 });
     }
 
-    await fulfillOrder(String(orderId));
-    return NextResponse.json({ success: true, message: "Fulfillment retry dispatched" });
+    const ref = String(orderId);
+
+    if (action === "refund_customer") {
+      const res = await refundCustomerViaGateway(ref, reason ? String(reason) : undefined);
+      return NextResponse.json(
+        { success: res.ok, status: res.status, message: res.message },
+        { status: res.ok ? 200 : 400 }
+      );
+    }
+
+    if (action === "refund_provider") {
+      const res = await refundProviderViaClient(ref);
+      return NextResponse.json(
+        { success: res.ok, notConfigured: res.notConfigured, message: res.message },
+        { status: res.ok ? 200 : 400 }
+      );
+    }
+
+    // Default: Retry delivery
+    const res = await fulfillOrder(ref, true);
+    return NextResponse.json({
+      success: !res.skipped,
+      status: res.status,
+      message: res.skipped ? res.message : "Fulfillment retry dispatched",
+    });
   } catch (err) {
-    console.error("[api/admin/orders retry]", err);
-    return NextResponse.json({ success: false, error: "Retry action failed" }, { status: 500 });
+    console.error("[api/admin/orders action]", err);
+    return NextResponse.json({ success: false, error: "Admin order action failed" }, { status: 500 });
   }
 }

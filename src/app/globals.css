@@ -8,10 +8,13 @@
   --at-blue: #005696;
 }
 
-html {
+html,
+body {
   -webkit-tap-highlight-color: transparent;
   scroll-behavior: smooth;
   touch-action: manipulation;
+  overflow-x: hidden;
+  max-width: 100vw;
 }
 
 /* Ensure mobile form fields do not cause iOS auto-zoom */
@@ -19,26 +22,45 @@ input, select, textarea {
   font-size: 16px !important;
 }
 
-/* Network Tab Buttons Active States */
-.network-tab-mtn.active {
+/* Minimum 44px tap target helper */
+.tap-target {
+  min-height: 44px;
+}
+
+/* 5-Network Tab Active States */
+.network-tab-YELLO.active {
   background-color: #FFCC00 !important;
   color: #111827 !important;
   border-color: #E5B800 !important;
   box-shadow: 0 4px 14px 0 rgba(255, 204, 0, 0.45);
 }
 
-.network-tab-telecel.active {
+.network-tab-mtn_xpress.active {
+  background-color: #F59E0B !important;
+  color: #111827 !important;
+  border-color: #D97706 !important;
+  box-shadow: 0 4px 14px 0 rgba(245, 158, 11, 0.4);
+}
+
+.network-tab-TELECEL.active {
   background-color: #E60000 !important;
   color: #FFFFFF !important;
   border-color: #B80000 !important;
   box-shadow: 0 4px 14px 0 rgba(230, 0, 0, 0.45);
 }
 
-.network-tab-at.active {
+.network-tab-AT_PREMIUM.active {
   background-color: #005696 !important;
   color: #FFFFFF !important;
   border-color: #003F6E !important;
   box-shadow: 0 4px 14px 0 rgba(0, 86, 150, 0.45);
+}
+
+.network-tab-AT_BIGTIME.active {
+  background-color: #1D4ED8 !important;
+  color: #FFFFFF !important;
+  border-color: #1E40AF !important;
+  box-shadow: 0 4px 14px 0 rgba(29, 78, 216, 0.45);
 }
 
 /* Bundle selection cards */

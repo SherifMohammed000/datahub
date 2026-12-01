@@ -15,6 +15,14 @@ export interface GatewayVerifyResult {
   message: string;
 }
 
+export interface GatewayRefundResult {
+  success: boolean;
+  refundReference?: string;
+  status: "REFUNDED" | "PENDING" | "FAILED";
+  message: string;
+  notConfigured?: boolean;
+}
+
 export interface PaymentGateway {
   name: string;
   initializePayment(
@@ -25,4 +33,9 @@ export interface PaymentGateway {
     callbackUrl: string
   ): Promise<GatewayInitResult>;
   verifyPayment(gatewayRef: string): Promise<GatewayVerifyResult>;
+  refundPayment(
+    gatewayRef: string,
+    amountGhs: number,
+    reason?: string
+  ): Promise<GatewayRefundResult>;
 }

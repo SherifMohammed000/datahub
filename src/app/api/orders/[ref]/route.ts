@@ -1,8 +1,24 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getOrderByReference } from "@/lib/firestore";
+import { getOrderByReference, type OrderStatus } from "@/lib/firestore";
 import { priceLabel, volumeLabel } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
+
+function toCustomerStatus(status: OrderStatus): "Processing" | "Delivered" | "Failed" {
+  switch (status) {
+    case "DELIVERED":
+      return "Delivered";
+    case "FAILED":
+    case "CANCELLED":
+      return "Failed";
+    case "PENDING_PAYMENT":
+    case "PAID":
+    case "QUEUED":
+    case "DELIVERING":
+    default:
+      return "Processing";
+  }
+}
 
 export async function GET(
   _req: NextRequest,
@@ -20,6 +36,8 @@ export async function GET(
       );
     }
 
+    const customerStatus = toCustomerStatus(order.status);
+
     return NextResponse.json({
       success: true,
       order: {
@@ -27,28 +45,27 @@ export async function GET(
         reference: order.reference,
         customerPhone: order.customerPhone,
         recipientPhone: order.recipientPhone,
-        status: order.status,
+        status: customerStatus,
+        internalStage: order.status,
+        customerMessage: order.customerMessage,
+        customerRefundStatus: order.customerRefundStatus,
         amountGhs: order.amountGhs,
         amountFormatted: priceLabel(order.amountGhs),
         paymentGateway: order.paymentGateway,
-        gatewayReference: order.gatewayReference,
-        dataProvider: order.dataProvider,
-        providerReference: order.providerReference,
-        failureReason: order.failureReason,
         paidAt: order.paidAt,
         fulfilledAt: order.fulfilledAt,
         createdAt: order.createdAt,
         network: {
-          code: order.networkCode,
+          code: order.networkKey,
           name: order.networkName,
           primaryColor: order.networkPrimaryColor,
         },
         bundle: {
           name: order.bundleName,
+          capacity: order.capacity,
           volumeLabel: volumeLabel(order.dataAmountMb),
           validity: order.bundleValidity,
         },
-        logs: order.logs.slice(0, 10),
       },
     });
   } catch (err) {

@@ -3,10 +3,21 @@ import { getFirestore, type Firestore } from "firebase-admin/firestore";
 import { randomUUID } from "crypto";
 import {
   DEFAULT_NETWORKS,
-  DEFAULT_BUNDLES,
   type NetworkRecord,
   type BundleRecord,
 } from "./catalog";
+
+export type OrderStatus =
+  | "PENDING_PAYMENT"
+  | "PAID"
+  | "QUEUED"
+  | "DELIVERING"
+  | "DELIVERED"
+  | "FAILED"
+  | "CANCELLED";
+
+export type CustomerRefundStatus = "NONE" | "PENDING" | "REFUNDED" | "FAILED";
+export type ProviderRefundStatus = "NONE" | "REFUNDED" | "FAILED";
 
 export interface UserRecord {
   id: string;
@@ -30,22 +41,37 @@ export interface OrderRecord {
   userId: string | null;
   customerPhone: string;
   recipientPhone: string;
-  networkCode: string;
+  networkKey: string;
   networkName: string;
   networkPrimaryColor: string;
   bundleId: string;
   bundleCode: string;
   bundleName: string;
+  capacity: string;
   dataAmountMb: number;
   bundleValidity: string;
+  costPrice: number;
+  sellingPrice: number;
   amountGhs: number;
-  status: string; // PENDING | PAID | PROCESSING | COMPLETED | FAILED
+  status: OrderStatus;
+  providerStatus: string | null;
+  providerOrderNumber: string | null;
+  providerReference: string | null;
   paymentGateway: string;
   gatewayReference: string | null;
   paidAt: string | null;
   dataProvider: string;
-  providerReference: string | null;
+  dispatchedAt: string | null;
   fulfilledAt: string | null;
+  deliveryDispatched: boolean;
+  deliveryAttempts: number;
+  customerRefundStatus: CustomerRefundStatus;
+  customerRefundReference: string | null;
+  providerRefundStatus: ProviderRefundStatus;
+  needsAdminAttention: boolean;
+  isStuck: boolean;
+  flagReason: string | null;
+  customerMessage: string;
   failureReason: string | null;
   firebaseSynced: boolean;
   firebaseId: string;
@@ -54,9 +80,33 @@ export interface OrderRecord {
   updatedAt: string;
 }
 
+export interface ProviderStateRecord {
+  walletBalanceGhs: number | null;
+  lastBalanceUpdateAt: string | null;
+  alertMessage: string | null;
+  alertAt: string | null;
+  alertHttpStatus: number | null;
+}
+
+export interface ProviderCallLogRecord {
+  id: string;
+  orderReference: string | null;
+  endpoint: string;
+  networkKey: string | null;
+  maskedPhone: string | null;
+  maskedApiKey: string;
+  httpStatus: number;
+  success: boolean;
+  providerStatus: string | null;
+  friendlyMessage: string;
+  internalError: string | null;
+  durationMs: number;
+  createdAt: string;
+}
+
 const globalForFirebase = globalThis as unknown as {
   __firestoreDb?: Firestore;
-  __catalogSeeded?: boolean;
+  __networksSeeded?: boolean;
 };
 
 function parseServiceAccount(): ServiceAccount | null {
@@ -123,53 +173,38 @@ export function getFirestoreDb(): Firestore {
 }
 
 /**
- * Auto-seed networks and bundles into Firestore if the collections are empty.
+ * Ensure the 5 provider networks exist in Firestore.
+ * NEVER seeds priced bundles and NEVER deletes or modifies existing bundle documents.
  */
 export async function ensureCatalogSeeded(): Promise<void> {
-  if (globalForFirebase.__catalogSeeded) return;
+  if (globalForFirebase.__networksSeeded) return;
 
   const db = getFirestoreDb();
-  const snap = await db.collection("networks").limit(1).get();
+  const snap = await db.collection("networks").get();
+  const existingIds = new Set(snap.docs.map((d) => d.id));
+  const legacyIds = ["mtn", "telecel", "at"];
+  const needsSync =
+    DEFAULT_NETWORKS.some((n) => !existingIds.has(n.networkKey)) ||
+    legacyIds.some((id) => existingIds.has(id));
 
-  if (snap.empty) {
+  if (needsSync) {
     const batch = db.batch();
     const now = new Date().toISOString();
 
-    for (const net of DEFAULT_NETWORKS) {
-      const ref = db.collection("networks").doc(net.code);
-      batch.set(ref, { ...net, createdAt: now });
+    for (const id of legacyIds) {
+      if (existingIds.has(id)) {
+        batch.delete(db.collection("networks").doc(id));
+      }
     }
 
-    for (const bundle of DEFAULT_BUNDLES) {
-      const ref = db.collection("bundles").doc(bundle.id);
-      batch.set(ref, { ...bundle, createdAt: now });
+    for (const net of DEFAULT_NETWORKS) {
+      batch.set(db.collection("networks").doc(net.networkKey), { ...net, createdAt: now }, { merge: true });
     }
 
     await batch.commit();
   }
 
-  globalForFirebase.__catalogSeeded = true;
-}
-
-/**
- * Force re-seed / upsert default networks and bundles.
- */
-export async function seedCatalog(): Promise<{ networks: number; bundles: number }> {
-  const db = getFirestoreDb();
-  const batch = db.batch();
-  const now = new Date().toISOString();
-
-  for (const net of DEFAULT_NETWORKS) {
-    batch.set(db.collection("networks").doc(net.code), { ...net, createdAt: now }, { merge: true });
-  }
-
-  for (const bundle of DEFAULT_BUNDLES) {
-    batch.set(db.collection("bundles").doc(bundle.id), { ...bundle, createdAt: now }, { merge: true });
-  }
-
-  await batch.commit();
-  globalForFirebase.__catalogSeeded = true;
-  return { networks: DEFAULT_NETWORKS.length, bundles: DEFAULT_BUNDLES.length };
+  globalForFirebase.__networksSeeded = true;
 }
 
 export async function getActiveNetworks(): Promise<NetworkRecord[]> {
@@ -182,24 +217,59 @@ export async function getActiveNetworks(): Promise<NetworkRecord[]> {
     .sort((a, b) => a.displayOrder - b.displayOrder);
 }
 
+export async function getNetworkByKey(networkKey: string): Promise<NetworkRecord | null> {
+  await ensureCatalogSeeded();
+  const db = getFirestoreDb();
+  const doc = await db.collection("networks").doc(networkKey).get();
+  if (!doc.exists) return null;
+  return doc.data() as NetworkRecord;
+}
+
+/**
+ * Normalize legacy or current bundle doc without modifying the stored Firestore document.
+ */
+function normalizeBundleDoc(id: string, raw: Record<string, unknown>): BundleRecord {
+  const networkKey = String(raw.networkKey ?? raw.networkCode ?? "");
+  const dataAmountMb = Number(raw.dataAmountMb ?? (raw.capacity ? Number(raw.capacity) * 1024 : 1024));
+  const capacity = String(
+    raw.capacity ?? Number((dataAmountMb / 1024).toFixed(2))
+  );
+
+  return {
+    id,
+    network: String(raw.network ?? raw.networkName ?? networkKey),
+    networkKey,
+    code: String(raw.code ?? id),
+    name: String(raw.name ?? `${capacity} GB`),
+    capacity,
+    dataAmountMb,
+    validity: String(raw.validity ?? "Non-Expiry"),
+    costPrice: Number(raw.costPrice ?? raw.costGhs ?? 0),
+    sellingPrice: Number(raw.sellingPrice ?? raw.priceGhs ?? 0),
+    active: raw.active !== undefined ? Boolean(raw.active) : Boolean(raw.isActive ?? true),
+    isPopular: Boolean(raw.isPopular ?? false),
+    displayOrder: Number(raw.displayOrder ?? 0),
+    createdAt: String(raw.createdAt ?? ""),
+    updatedAt: String(raw.updatedAt ?? ""),
+  };
+}
+
 export async function getNetworkWithBundles(
-  networkCode: string
+  networkKey: string
 ): Promise<{ network: NetworkRecord; bundles: BundleRecord[] } | null> {
   await ensureCatalogSeeded();
   const db = getFirestoreDb();
-  const code = networkCode.toLowerCase();
 
-  const netDoc = await db.collection("networks").doc(code).get();
+  const netDoc = await db.collection("networks").doc(networkKey).get();
   if (!netDoc.exists) return null;
   const network = netDoc.data() as NetworkRecord;
   if (!network.isActive) return null;
 
-  // Single-field query avoids requiring manual Firestore composite indexes
-  const bundleSnap = await db.collection("bundles").where("networkCode", "==", code).get();
+  const bundleSnap = await db.collection("bundles").where("networkKey", "==", networkKey).get();
   const bundles = bundleSnap.docs
-    .map((doc) => doc.data() as BundleRecord)
-    .filter((b) => b.isActive)
-    .sort((a, b) => a.displayOrder - b.displayOrder || a.dataAmountMb - b.dataAmountMb);
+    .map((doc) => normalizeBundleDoc(doc.id, doc.data()))
+    .filter((b) => b.active)
+    .sort((a, b) => a.displayOrder - b.displayOrder || a.sellingPrice - b.sellingPrice);
 
   return { network, bundles };
 }
@@ -218,15 +288,140 @@ export async function getBundleWithNetwork(
     bundleDoc = byCode.docs[0];
   }
 
-  const bundle = bundleDoc.data() as BundleRecord;
-  if (!bundle.isActive) return null;
+  const bundle = normalizeBundleDoc(bundleDoc.id, bundleDoc.data() as Record<string, unknown>);
+  if (!bundle.active) return null;
 
-  const netDoc = await db.collection("networks").doc(bundle.networkCode).get();
+  const netDoc = await db.collection("networks").doc(bundle.networkKey).get();
   if (!netDoc.exists) return null;
   const network = netDoc.data() as NetworkRecord;
   if (!network.isActive) return null;
 
   return { bundle, network };
+}
+
+// ── Admin Bundle CRUD ─────────────────────────────────────
+
+export async function getAllBundlesAdmin(): Promise<BundleRecord[]> {
+  await ensureCatalogSeeded();
+  const db = getFirestoreDb();
+  const snap = await db.collection("bundles").get();
+
+  return snap.docs
+    .map((doc) => normalizeBundleDoc(doc.id, doc.data()))
+    .sort((a, b) => a.networkKey.localeCompare(b.networkKey) || a.displayOrder - b.displayOrder || a.sellingPrice - b.sellingPrice);
+}
+
+export async function createBundleRecord(input: {
+  networkKey: string;
+  capacity: string;
+  name?: string;
+  validity?: string;
+  costPrice: number;
+  sellingPrice: number;
+  active?: boolean;
+  isPopular?: boolean;
+  displayOrder?: number;
+}): Promise<BundleRecord> {
+  const db = getFirestoreDb();
+  const network = await getNetworkByKey(input.networkKey);
+  if (!network) {
+    throw new Error(`Unknown networkKey: ${input.networkKey}`);
+  }
+
+  const capacityNum = Number(input.capacity);
+  if (!Number.isFinite(capacityNum) || capacityNum <= 0) {
+    throw new Error("Capacity must be a positive number (in GB).");
+  }
+
+  const cleanCapacity = Number.isInteger(capacityNum)
+    ? String(capacityNum)
+    : String(Number(capacityNum.toFixed(2)));
+  const dataAmountMb = Math.round(capacityNum * 1024);
+  const id = `${input.networkKey.toUpperCase()}-${cleanCapacity}GB-${randomUUID().slice(0, 4).toUpperCase()}`;
+  const now = new Date().toISOString();
+
+  const record: BundleRecord = {
+    id,
+    network: network.name,
+    networkKey: network.networkKey,
+    code: id,
+    name: input.name?.trim() || `${cleanCapacity} GB ${network.name}`,
+    capacity: cleanCapacity,
+    dataAmountMb,
+    validity: input.validity?.trim() || "Non-Expiry",
+    costPrice: Number(input.costPrice),
+    sellingPrice: Number(input.sellingPrice),
+    active: input.active ?? true,
+    isPopular: input.isPopular ?? false,
+    displayOrder: input.displayOrder ?? Math.round(capacityNum * 10),
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await db.collection("bundles").doc(id).set(record);
+  return record;
+}
+
+export async function updateBundleRecord(
+  id: string,
+  updates: Partial<{
+    networkKey: string;
+    capacity: string;
+    name: string;
+    validity: string;
+    costPrice: number;
+    sellingPrice: number;
+    active: boolean;
+    isPopular: boolean;
+    displayOrder: number;
+  }>
+): Promise<BundleRecord | null> {
+  const db = getFirestoreDb();
+  const docRef = db.collection("bundles").doc(id);
+  const snap = await docRef.get();
+  if (!snap.exists) return null;
+
+  const existing = normalizeBundleDoc(snap.id, snap.data() as Record<string, unknown>);
+  const nextNetworkKey = updates.networkKey ?? existing.networkKey;
+  let nextNetworkName = existing.network;
+
+  if (updates.networkKey) {
+    const net = await getNetworkByKey(updates.networkKey);
+    if (!net) throw new Error(`Unknown networkKey: ${updates.networkKey}`);
+    nextNetworkName = net.name;
+  }
+
+  const nextCapacity = updates.capacity !== undefined ? String(updates.capacity).trim() : existing.capacity;
+  const capNum = Number(nextCapacity);
+  const nextMb = Number.isFinite(capNum) && capNum > 0 ? Math.round(capNum * 1024) : existing.dataAmountMb;
+
+  const updated: BundleRecord = {
+    ...existing,
+    network: nextNetworkName,
+    networkKey: nextNetworkKey,
+    capacity: nextCapacity,
+    dataAmountMb: nextMb,
+    name: updates.name !== undefined ? updates.name.trim() : existing.name,
+    validity: updates.validity !== undefined ? updates.validity.trim() : existing.validity,
+    costPrice: updates.costPrice !== undefined ? Number(updates.costPrice) : existing.costPrice,
+    sellingPrice: updates.sellingPrice !== undefined ? Number(updates.sellingPrice) : existing.sellingPrice,
+    active: updates.active !== undefined ? Boolean(updates.active) : existing.active,
+    isPopular: updates.isPopular !== undefined ? Boolean(updates.isPopular) : existing.isPopular,
+    displayOrder: updates.displayOrder !== undefined ? Number(updates.displayOrder) : existing.displayOrder,
+    updatedAt: new Date().toISOString(),
+  };
+
+  await docRef.set(updated, { merge: true });
+  return updated;
+}
+
+export async function deleteBundleRecord(id: string): Promise<boolean> {
+  const db = getFirestoreDb();
+  const docRef = db.collection("bundles").doc(id);
+  const snap = await docRef.get();
+  if (!snap.exists) return false;
+  await docRef.delete();
+  return true;
 }
 
 // ── Users ─────────────────────────────────────────────────
@@ -296,22 +491,101 @@ export async function getOrderByReference(reference: string): Promise<OrderRecor
   return doc.data() as OrderRecord;
 }
 
-export async function findOrderByProviderOrRef(ref: string): Promise<OrderRecord | null> {
+/**
+ * Look up an order for a DataHubGH webhook primarily by data.orderNumber,
+ * falling back to data.reference / document ID only if orderNumber is absent or unmatched.
+ */
+export async function findOrderByWebhookIdentifier(
+  orderNumber: string | number | null | undefined,
+  providerRef: string | null | undefined
+): Promise<OrderRecord | null> {
   const db = getFirestoreDb();
 
-  const directDoc = await db.collection("orders").doc(ref).get();
-  if (directDoc.exists) {
-    return directDoc.data() as OrderRecord;
+  if (orderNumber !== null && orderNumber !== undefined && String(orderNumber).trim() !== "") {
+    const snap = await db
+      .collection("orders")
+      .where("providerOrderNumber", "==", String(orderNumber))
+      .limit(1)
+      .get();
+    if (!snap.empty) {
+      return snap.docs[0].data() as OrderRecord;
+    }
   }
 
-  const snap = await db
-    .collection("orders")
-    .where("providerReference", "==", ref)
-    .limit(1)
-    .get();
+  if (providerRef) {
+    const snapRef = await db
+      .collection("orders")
+      .where("providerReference", "==", providerRef)
+      .limit(1)
+      .get();
+    if (!snapRef.empty) {
+      return snapRef.docs[0].data() as OrderRecord;
+    }
 
-  if (snap.empty) return null;
-  return snap.docs[0].data() as OrderRecord;
+    const direct = await db.collection("orders").doc(providerRef).get();
+    if (direct.exists) {
+      return direct.data() as OrderRecord;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Atomic idempotency claim for delivery so retries / duplicate payment webhooks never deliver twice.
+ */
+export async function claimOrderForDelivery(
+  reference: string,
+  allowRetryFromFailed = false
+): Promise<{ claimed: boolean; order: OrderRecord | null }> {
+  const db = getFirestoreDb();
+  const docRef = db.collection("orders").doc(reference);
+
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(docRef);
+    if (!snap.exists) {
+      return { claimed: false, order: null };
+    }
+
+    const current = snap.data() as OrderRecord;
+    const isFinal = current.status === "DELIVERED" || current.status === "CANCELLED";
+    if (isFinal) {
+      return { claimed: false, order: current };
+    }
+
+    if (!allowRetryFromFailed && current.deliveryDispatched) {
+      return { claimed: false, order: current };
+    }
+
+    if (allowRetryFromFailed && current.status !== "FAILED" && current.status !== "QUEUED") {
+      return { claimed: false, order: current };
+    }
+
+    const now = new Date().toISOString();
+    const updated: OrderRecord = {
+      ...current,
+      status: "DELIVERING",
+      deliveryDispatched: true,
+      deliveryAttempts: (current.deliveryAttempts ?? 0) + 1,
+      dispatchedAt: now,
+      isStuck: false,
+      needsAdminAttention: false,
+      flagReason: null,
+      customerMessage: "Your data bundle is being processed and will arrive shortly.",
+      logs: [
+        {
+          event: allowRetryFromFailed ? "ADMIN_RETRY_CLAIMED" : "DELIVERY_CLAIMED",
+          details: `Attempt #${(current.deliveryAttempts ?? 0) + 1} locked for dispatch`,
+          createdAt: now,
+        },
+        ...(current.logs ?? []),
+      ],
+      updatedAt: now,
+    };
+
+    tx.set(docRef, updated, { merge: true });
+    return { claimed: true, order: updated };
+  });
 }
 
 export async function updateOrderRecord(
@@ -359,11 +633,103 @@ export async function getOrdersByUserId(userId: string): Promise<OrderRecord[]> 
 
 export async function getAdminOrders(statusFilter?: string | null): Promise<OrderRecord[]> {
   const db = getFirestoreDb();
-  const snap = await db.collection("orders").orderBy("createdAt", "desc").limit(100).get();
+  const snap = await db.collection("orders").orderBy("createdAt", "desc").limit(150).get();
 
   const all = snap.docs.map((doc) => doc.data() as OrderRecord);
   if (statusFilter) {
     return all.filter((o) => o.status === statusFilter);
   }
   return all;
+}
+
+export async function getQueuedOrders(limit = 25): Promise<OrderRecord[]> {
+  const db = getFirestoreDb();
+  const snap = await db.collection("orders").where("status", "==", "QUEUED").get();
+
+  return snap.docs
+    .map((doc) => doc.data() as OrderRecord)
+    .sort((a, b) => (a.createdAt > b.createdAt ? 1 : -1))
+    .slice(0, limit);
+}
+
+/**
+ * Flag orders stuck in DELIVERING / PAID (provider status INITIATED/PENDING/PROCESSING) for > 30 mins.
+ */
+export async function flagStuckOrders(thresholdMinutes = 30): Promise<number> {
+  const db = getFirestoreDb();
+  const snap = await db.collection("orders").where("status", "==", "DELIVERING").get();
+  const cutoff = Date.now() - thresholdMinutes * 60_000;
+  let flagged = 0;
+
+  for (const doc of snap.docs) {
+    const o = doc.data() as OrderRecord;
+    if (o.isStuck) continue;
+    const refTime = Date.parse(o.dispatchedAt || o.paidAt || o.createdAt);
+    if (Number.isFinite(refTime) && refTime < cutoff) {
+      await updateOrderRecord(
+        o.reference,
+        {
+          isStuck: true,
+          needsAdminAttention: true,
+          flagReason: `Stuck in ${o.providerStatus || "PROCESSING"} for > ${thresholdMinutes} minutes`,
+        },
+        {
+          event: "ORDER_FLAGGED_STUCK",
+          details: `Order stayed in ${o.providerStatus || o.status} past ${thresholdMinutes}m threshold; requires manual check.`,
+        }
+      );
+      flagged++;
+    }
+  }
+
+  return flagged;
+}
+
+// ── Provider State & Masked Call Logs ─────────────────────
+
+export async function getProviderState(): Promise<ProviderStateRecord> {
+  const db = getFirestoreDb();
+  const doc = await db.collection("provider_state").doc("datahubgh").get();
+  if (!doc.exists) {
+    return {
+      walletBalanceGhs: null,
+      lastBalanceUpdateAt: null,
+      alertMessage: null,
+      alertAt: null,
+      alertHttpStatus: null,
+    };
+  }
+  return doc.data() as ProviderStateRecord;
+}
+
+export async function updateProviderState(updates: Partial<ProviderStateRecord>): Promise<void> {
+  const db = getFirestoreDb();
+  await db.collection("provider_state").doc("datahubgh").set(updates, { merge: true });
+}
+
+export async function recordProviderCallLog(
+  entry: Omit<ProviderCallLogRecord, "id" | "createdAt">
+): Promise<void> {
+  try {
+    const db = getFirestoreDb();
+    const id = `${Date.now()}-${randomUUID().slice(0, 6)}`;
+    const record: ProviderCallLogRecord = {
+      id,
+      ...entry,
+      createdAt: new Date().toISOString(),
+    };
+    await db.collection("provider_call_logs").doc(id).set(record);
+  } catch {
+    // Non-fatal: logging must never crash checkout/webhook
+  }
+}
+
+export async function getRecentProviderCallLogs(limit = 50): Promise<ProviderCallLogRecord[]> {
+  const db = getFirestoreDb();
+  const snap = await db
+    .collection("provider_call_logs")
+    .orderBy("createdAt", "desc")
+    .limit(limit)
+    .get();
+  return snap.docs.map((d) => d.data() as ProviderCallLogRecord);
 }

@@ -1,8 +1,34 @@
+export type ProviderErrorCategory =
+  | "AUTH"
+  | "BAD_REQUEST"
+  | "NOT_FOUND"
+  | "UNVERIFIED_RECIPIENT"
+  | "RATE_LIMIT"
+  | "SERVER_ERROR"
+  | "TIMEOUT"
+  | "NETWORK"
+  | "NOT_CONFIGURED";
+
 export interface ProviderResult {
   success: boolean;
   reference?: string;
+  orderNumber?: string | null;
   message: string;
+  friendlyMessage?: string;
   status: "PENDING" | "COMPLETED" | "FAILED";
+  walletBalanceGhs?: number | null;
+  httpStatus?: number;
+  errorCategory?: ProviderErrorCategory;
+  notConfigured?: boolean;
+}
+
+export interface VerifyNumberResult {
+  success: boolean;
+  verified: boolean;
+  friendlyMessage: string;
+  internalMessage: string;
+  httpStatus?: number;
+  errorCategory?: ProviderErrorCategory;
 }
 
 export interface BundleItem {
@@ -17,13 +43,22 @@ export interface BundleItem {
 
 export interface DataProvider {
   name: string;
-  fetchBundles(networkCode: string): Promise<BundleItem[]>;
+  fetchBundles?(networkCode: string): Promise<BundleItem[]>;
   fulfillBundle(
     recipientPhone: string,
     networkCode: string,
     bundleCode: string,
     amountMb: number,
-    orderRef: string
+    orderRef: string,
+    capacityOverride?: string
   ): Promise<ProviderResult>;
-  checkStatus(providerRef: string): Promise<ProviderResult>;
+  checkStatus?(providerRef: string): Promise<ProviderResult>;
+  verifyNumber?(
+    networkKey: string,
+    recipientPhone: string,
+    isPortedNumber?: boolean,
+    orderRef?: string
+  ): Promise<VerifyNumberResult>;
+  submitBeneficiary?(numbers: string[]): Promise<ProviderResult>;
+  refundOrder?(reference: string): Promise<ProviderResult>;
 }

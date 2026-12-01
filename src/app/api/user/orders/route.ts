@@ -1,9 +1,15 @@
 import { NextResponse } from "next/server";
 import { getUserSession } from "@/lib/user-auth";
-import { getOrdersByUserId } from "@/lib/firestore";
+import { getOrdersByUserId, type OrderStatus } from "@/lib/firestore";
 import { priceLabel, volumeLabel } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
+
+function toCustomerStatus(status: OrderStatus): "Processing" | "Delivered" | "Failed" {
+  if (status === "DELIVERED") return "Delivered";
+  if (status === "FAILED" || status === "CANCELLED") return "Failed";
+  return "Processing";
+}
 
 export async function GET() {
   const session = await getUserSession();
@@ -22,14 +28,13 @@ export async function GET() {
         recipientPhone: o.recipientPhone,
         customerPhone: o.customerPhone,
         network: o.networkName,
-        networkCode: o.networkCode,
+        networkCode: o.networkKey,
         bundle: o.bundleName,
         volumeLabel: volumeLabel(o.dataAmountMb),
         amountGhs: o.amountGhs,
         amountFormatted: priceLabel(o.amountGhs),
-        status: o.status,
-        paymentGateway: o.paymentGateway,
-        dataProvider: o.dataProvider,
+        status: toCustomerStatus(o.status),
+        customerRefundStatus: o.customerRefundStatus,
         firebaseSynced: o.firebaseSynced,
         firebaseId: o.firebaseId,
         createdAt: o.createdAt,

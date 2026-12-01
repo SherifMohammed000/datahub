@@ -13,7 +13,7 @@ export const genericProvider: DataProvider = {
 
   async fetchBundles(networkCode: string): Promise<BundleItem[]> {
     const { url, apiKey } = getConfig();
-    if (!url) return mockProvider.fetchBundles(networkCode);
+    if (!url) return (await mockProvider.fetchBundles?.(networkCode)) ?? [];
 
     try {
       const res = await fetch(`${url}/bundles?network=${encodeURIComponent(networkCode)}`, {
@@ -30,7 +30,7 @@ export const genericProvider: DataProvider = {
     } catch {
       // Fallback
     }
-    return mockProvider.fetchBundles(networkCode);
+    return (await mockProvider.fetchBundles?.(networkCode)) ?? [];
   },
 
   async fulfillBundle(
@@ -86,7 +86,16 @@ export const genericProvider: DataProvider = {
 
   async checkStatus(providerRef: string): Promise<ProviderResult> {
     const { url, apiKey } = getConfig();
-    if (!url) return mockProvider.checkStatus(providerRef);
+    if (!url) {
+      return (
+        (await mockProvider.checkStatus?.(providerRef)) ?? {
+          success: false,
+          reference: providerRef,
+          message: "Unsupported",
+          status: "PENDING",
+        }
+      );
+    }
     try {
       const res = await fetch(`${url}/status/${encodeURIComponent(providerRef)}`, {
         headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },

@@ -12,28 +12,123 @@ interface AdminOrder {
   network: string;
   networkCode: string;
   bundle: string;
+  capacity?: string;
+  costPrice?: number;
+  sellingPrice?: number;
   amountGhs: number;
   status: string;
+  providerStatus?: string | null;
+  providerOrderNumber?: string | null;
+  providerReference?: string | null;
   paymentGateway: string;
-  gatewayReference?: string;
+  gatewayReference?: string | null;
   dataProvider: string;
-  providerReference?: string;
-  failureReason?: string;
+  customerRefundStatus?: string;
+  customerRefundReference?: string | null;
+  providerRefundStatus?: string;
+  needsAdminAttention?: boolean;
+  isStuck?: boolean;
+  flagReason?: string | null;
+  failureReason?: string | null;
   createdAt: string;
+}
+
+interface AdminBundle {
+  id: string;
+  network: string;
+  networkKey: string;
+  code: string;
+  name: string;
+  capacity: string;
+  validity: string;
+  costPrice: number;
+  sellingPrice: number;
+  marginGhs: number;
+  marginPct: number;
+  active: boolean;
+  isPopular?: boolean;
+}
+
+interface NetworkDef {
+  networkKey: string;
+  name: string;
+}
+
+interface ProviderToolsData {
+  providerState: {
+    walletBalanceGhs: number | null;
+    lastBalanceUpdateAt: string | null;
+    lowBalanceThresholdGhs: number;
+    isLowBalance: boolean;
+    alertMessage: string | null;
+    alertAt: string | null;
+    alertHttpStatus: number | null;
+  };
+  rateLimitUsage: {
+    minute: { used: number; limit: number };
+    hour: { used: number; limit: number };
+    day: { used: number; limit: number };
+    endpointsPerMinute: { endpoint: string; used: number; limit: number }[];
+  };
+  callLogs: {
+    id: string;
+    orderReference: string | null;
+    endpoint: string;
+    networkKey: string | null;
+    maskedPhone: string | null;
+    maskedApiKey: string;
+    httpStatus: number;
+    success: boolean;
+    providerStatus: string | null;
+    friendlyMessage: string;
+    internalError: string | null;
+    durationMs: number;
+    createdAt: string;
+  }[];
+  attentionOrders: AdminOrder[];
+  capabilities: {
+    beneficiaryEndpointConfigured: boolean;
+    providerRefundConfigured: boolean;
+  };
 }
 
 export default function AdminDashboardPage() {
   const router = useRouter();
+  const [activeTab, setActiveTab] = useState<"orders" | "bundles" | "provider">("orders");
+
+  // Orders state
   const [orders, setOrders] = useState<AdminOrder[]>([]);
   const [filterStatus, setFilterStatus] = useState<string>("");
   const [filterNetwork, setFilterNetwork] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState<string>("");
-  const [loading, setLoading] = useState(true);
-  const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [loadingOrders, setLoadingOrders] = useState(true);
+  const [actionBusyId, setActionBusyId] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<string>("");
   const [selectedOrderLogs, setSelectedOrderLogs] = useState<AdminOrder | null>(null);
 
+  // Bundles state
+  const [bundles, setBundles] = useState<AdminBundle[]>([]);
+  const [networks, setNetworks] = useState<NetworkDef[]>([]);
+  const [loadingBundles, setLoadingBundles] = useState(false);
+  const [editingBundleId, setEditingBundleId] = useState<string | null>(null);
+  const [bundleForm, setBundleForm] = useState({
+    networkKey: "YELLO",
+    capacity: "",
+    name: "",
+    validity: "Non-Expiry",
+    costPrice: "",
+    sellingPrice: "",
+    active: true,
+    isPopular: false,
+  });
+  const [savingBundle, setSavingBundle] = useState(false);
+
+  // Provider tools state
+  const [providerData, setProviderData] = useState<ProviderToolsData | null>(null);
+  const [loadingProvider, setLoadingProvider] = useState(false);
+
   const fetchOrders = useCallback(async () => {
-    setLoading(true);
+    setLoadingOrders(true);
     try {
       const url = filterStatus ? `/api/admin/orders?status=${filterStatus}` : "/api/admin/orders";
       const res = await fetch(url);
@@ -42,21 +137,57 @@ export default function AdminDashboardPage() {
         return;
       }
       const data = await res.json();
+      if (data.success) setOrders(data.orders);
+    } catch {
+      //
+    } finally {
+      setLoadingOrders(false);
+    }
+  }, [filterStatus, router]);
+
+  const fetchBundles = useCallback(async () => {
+    setLoadingBundles(true);
+    try {
+      const res = await fetch("/api/admin/bundles");
+      if (res.status === 401) {
+        router.push("/admin/login");
+        return;
+      }
+      const data = await res.json();
       if (data.success) {
-        setOrders(data.orders);
+        setBundles(data.bundles);
+        setNetworks(data.networks);
       }
     } catch {
       //
     } finally {
-      setLoading(false);
+      setLoadingBundles(false);
     }
-  }, [filterStatus, router]);
+  }, [router]);
+
+  const fetchProviderTools = useCallback(async () => {
+    setLoadingProvider(true);
+    try {
+      const res = await fetch("/api/admin/provider");
+      if (res.status === 401) {
+        router.push("/admin/login");
+        return;
+      }
+      const data = await res.json();
+      if (data.success) setProviderData(data);
+    } catch {
+      //
+    } finally {
+      setLoadingProvider(false);
+    }
+  }, [router]);
 
   useEffect(() => {
-    fetchOrders();
-  }, [fetchOrders]);
+    if (activeTab === "orders") fetchOrders();
+    if (activeTab === "bundles") fetchBundles();
+    if (activeTab === "provider") fetchProviderTools();
+  }, [activeTab, fetchOrders, fetchBundles, fetchProviderTools]);
 
-  // Client-side search and network filtering
   const filteredOrders = useMemo(() => {
     return orders.filter((o) => {
       const matchNetwork = !filterNetwork || o.networkCode === filterNetwork;
@@ -64,6 +195,7 @@ export default function AdminDashboardPage() {
       const matchSearch =
         !query ||
         o.reference.toLowerCase().includes(query) ||
+        (o.providerOrderNumber ?? "").toLowerCase().includes(query) ||
         o.recipientPhone.includes(query) ||
         o.customerPhone.includes(query) ||
         o.bundle.toLowerCase().includes(query);
@@ -72,40 +204,118 @@ export default function AdminDashboardPage() {
     });
   }, [orders, filterNetwork, searchQuery]);
 
-  // Calculate live KPIs
   const kpis = useMemo(() => {
     const totalOrders = orders.length;
-    const completed = orders.filter((o) => o.status === "COMPLETED");
-    const failed = orders.filter((o) => o.status === "FAILED");
-    const inFlight = orders.filter((o) => ["PROCESSING", "PAID", "PENDING"].includes(o.status));
-
-    const totalRevenueGhs = completed.reduce((sum, o) => sum + o.amountGhs, 0);
-    const successRate = totalOrders > 0 ? Math.round((completed.length / totalOrders) * 100) : 100;
+    const delivered = orders.filter((o) => o.status === "DELIVERED");
+    const flagged = orders.filter(
+      (o) => o.status === "FAILED" || o.status === "CANCELLED" || o.isStuck || o.needsAdminAttention
+    );
+    const inFlight = orders.filter((o) =>
+      ["DELIVERING", "QUEUED", "PAID", "PENDING_PAYMENT"].includes(o.status)
+    );
+    const totalRevenueGhs = delivered.reduce((sum, o) => sum + o.amountGhs, 0);
+    const successRate = totalOrders > 0 ? Math.round((delivered.length / totalOrders) * 100) : 100;
 
     return {
       totalOrders,
       totalRevenueGhs,
       successRate,
-      completedCount: completed.length,
-      failedCount: failed.length,
+      deliveredCount: delivered.length,
+      flaggedCount: flagged.length,
       inFlightCount: inFlight.length,
     };
   }, [orders]);
 
-  const handleRetry = async (orderId: string) => {
-    setRetryingId(orderId);
+  const runOrderAction = async (
+    orderId: string,
+    action: "retry" | "refund_customer" | "refund_provider"
+  ) => {
+    setActionBusyId(`${orderId}:${action}`);
+    setActionFeedback("");
     try {
       const res = await fetch("/api/admin/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ orderId }),
+        body: JSON.stringify({ orderId, action }),
       });
-      if (res.ok) {
-        await fetchOrders();
+      const data = await res.json();
+      setActionFeedback(data.message || (res.ok ? "Action completed" : "Action failed"));
+      await Promise.all([fetchOrders(), activeTab === "provider" ? fetchProviderTools() : Promise.resolve()]);
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleSaveBundle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingBundle(true);
+    setActionFeedback("");
+    try {
+      const payload = {
+        ...(editingBundleId ? { id: editingBundleId } : {}),
+        networkKey: bundleForm.networkKey,
+        capacity: bundleForm.capacity,
+        name: bundleForm.name,
+        validity: bundleForm.validity,
+        costPrice: Number(bundleForm.costPrice),
+        sellingPrice: Number(bundleForm.sellingPrice),
+        active: bundleForm.active,
+        isPopular: bundleForm.isPopular,
+      };
+      const res = await fetch("/api/admin/bundles", {
+        method: editingBundleId ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setEditingBundleId(null);
+        setBundleForm({
+          networkKey: bundleForm.networkKey,
+          capacity: "",
+          name: "",
+          validity: "Non-Expiry",
+          costPrice: "",
+          sellingPrice: "",
+          active: true,
+          isPopular: false,
+        });
+        await fetchBundles();
+      } else {
+        setActionFeedback(data.error || "Failed to save bundle");
       }
     } finally {
-      setRetryingId(null);
+      setSavingBundle(false);
     }
+  };
+
+  const handleToggleBundleActive = async (b: AdminBundle) => {
+    await fetch("/api/admin/bundles", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: b.id, active: !b.active }),
+    });
+    await fetchBundles();
+  };
+
+  const handleDeleteBundle = async (id: string) => {
+    if (!confirm("Delete this bundle permanently?")) return;
+    await fetch(`/api/admin/bundles?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+    await fetchBundles();
+  };
+
+  const startEditBundle = (b: AdminBundle) => {
+    setEditingBundleId(b.id);
+    setBundleForm({
+      networkKey: b.networkKey,
+      capacity: b.capacity,
+      name: b.name,
+      validity: b.validity,
+      costPrice: String(b.costPrice),
+      sellingPrice: String(b.sellingPrice),
+      active: b.active,
+      isPopular: Boolean(b.isPopular),
+    });
   };
 
   const handleLogout = async () => {
@@ -113,350 +323,947 @@ export default function AdminDashboardPage() {
     router.push("/admin/login");
   };
 
+  const formMargin =
+    Number(bundleForm.sellingPrice || 0) - Number(bundleForm.costPrice || 0);
+
   return (
-    <div className="space-y-6">
-      
-      {/* KPI Stats Overview Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        
-        {/* Total Revenue */}
-        <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-sm space-y-1">
-          <div className="flex items-center justify-between text-slate-400">
-            <span className="text-[11px] font-bold uppercase tracking-wider">Total Sales</span>
-            <span className="text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full text-[10px] font-bold">
-              Settled
-            </span>
-          </div>
-          <div className="text-2xl font-black text-slate-900 tracking-tight">
-            GH₵ {kpis.totalRevenueGhs.toFixed(2)}
-          </div>
-          <p className="text-[11px] text-slate-500 font-medium">
-            {kpis.completedCount} fulfilled orders
-          </p>
+    <div className="space-y-6 overflow-x-hidden">
+      {/* Top Navigation Tabs */}
+      <div className="bg-white rounded-3xl p-3 sm:p-4 border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          {[
+            { id: "orders", label: "Orders & Fulfillment" },
+            { id: "bundles", label: "Bundles & Margins" },
+            { id: "provider", label: "Provider Tools" },
+          ].map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setActiveTab(t.id as "orders" | "bundles" | "provider")}
+              className={`min-h-[44px] px-4 py-2 rounded-2xl text-xs font-extrabold transition-all ${
+                activeTab === t.id
+                  ? "bg-slate-900 text-white shadow-sm"
+                  : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
         </div>
 
-        {/* Success Rate */}
-        <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-sm space-y-1">
-          <div className="flex items-center justify-between text-slate-400">
-            <span className="text-[11px] font-bold uppercase tracking-wider">Telco Delivery</span>
-            <span className="text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full text-[10px] font-bold">
-              {kpis.successRate}% Success
-            </span>
-          </div>
-          <div className="text-2xl font-black text-slate-900 tracking-tight">
-            {kpis.completedCount} <span className="text-sm font-semibold text-slate-400">/ {kpis.totalOrders}</span>
-          </div>
-          <p className="text-[11px] text-slate-500 font-medium">
-            Automatic telco fulfillment
-          </p>
-        </div>
-
-        {/* In-Flight Orders */}
-        <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-sm space-y-1">
-          <div className="flex items-center justify-between text-slate-400">
-            <span className="text-[11px] font-bold uppercase tracking-wider">In-Flight Queue</span>
-            <span className="text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full text-[10px] font-bold">
-              Pending
-            </span>
-          </div>
-          <div className="text-2xl font-black text-amber-600 tracking-tight">
-            {kpis.inFlightCount}
-          </div>
-          <p className="text-[11px] text-slate-500 font-medium">
-            Awaiting MoMo / Telco ACK
-          </p>
-        </div>
-
-        {/* Failed Orders */}
-        <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-sm space-y-1">
-          <div className="flex items-center justify-between text-slate-400">
-            <span className="text-[11px] font-bold uppercase tracking-wider">Requires Action</span>
-            <span className="text-red-600 bg-red-50 px-2 py-0.5 rounded-full text-[10px] font-bold">
-              Failed
-            </span>
-          </div>
-          <div className="text-2xl font-black text-red-600 tracking-tight">
-            {kpis.failedCount}
-          </div>
-          <p className="text-[11px] text-slate-500 font-medium">
-            Manual retry available
-          </p>
-        </div>
-
+        <button
+          type="button"
+          onClick={handleLogout}
+          className="min-h-[44px] text-xs font-bold px-4 py-2 rounded-2xl bg-red-50 text-red-600 hover:bg-red-100 border border-red-200 transition-colors"
+        >
+          Sign Out
+        </button>
       </div>
 
-      {/* Control Panel: Search & Filters */}
-      <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-sm space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          
-          {/* Search Box */}
-          <div className="relative flex-1 max-w-md">
-            <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-              </svg>
+      {actionFeedback && (
+        <div className="bg-blue-50 border border-blue-200 text-blue-900 text-xs font-semibold px-4 py-3 rounded-2xl flex items-center justify-between">
+          <span>{actionFeedback}</span>
+          <button
+            type="button"
+            onClick={() => setActionFeedback("")}
+            className="min-w-[36px] min-h-[36px] font-bold"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {/* ────────────────── TAB 1: ORDERS ────────────────── */}
+      {activeTab === "orders" && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div className="bg-white rounded-3xl p-4 sm:p-5 border border-slate-200 shadow-sm space-y-1">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Total Sales
+              </span>
+              <div className="text-xl sm:text-2xl font-black text-slate-900">
+                GH₵ {kpis.totalRevenueGhs.toFixed(2)}
+              </div>
+              <p className="text-[11px] text-slate-500">{kpis.deliveredCount} delivered</p>
             </div>
-            <input
-              type="text"
-              placeholder="Search reference, recipient or payer phone..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-10 pr-4 py-2.5 rounded-2xl border border-slate-300 text-xs font-semibold focus:outline-none focus:border-blue-600 bg-slate-50"
-            />
-          </div>
 
-          {/* Quick Network Selector */}
-          <div className="flex items-center gap-2 overflow-x-auto pb-1 text-xs">
-            <span className="text-slate-400 font-bold uppercase text-[10px] mr-1">Network:</span>
-            {[
-              { code: "", label: "All" },
-              { code: "mtn", label: "MTN" },
-              { code: "telecel", label: "Telecel" },
-              { code: "at", label: "AT" },
-            ].map((n) => (
-              <button
-                key={n.code}
-                onClick={() => setFilterNetwork(n.code)}
-                className={`px-3 py-1.5 rounded-xl font-bold transition-colors ${
-                  filterNetwork === n.code
-                    ? "bg-slate-900 text-white"
-                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                }`}
-              >
-                {n.label}
-              </button>
-            ))}
-          </div>
+            <div className="bg-white rounded-3xl p-4 sm:p-5 border border-slate-200 shadow-sm space-y-1">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Success Rate
+              </span>
+              <div className="text-xl sm:text-2xl font-black text-slate-900">
+                {kpis.successRate}%
+              </div>
+              <p className="text-[11px] text-slate-500">{kpis.totalOrders} total orders</p>
+            </div>
 
-          {/* Refresh & Logout */}
-          <div className="flex items-center gap-2">
-            <button
-              onClick={fetchOrders}
-              className="text-xs font-bold px-3.5 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 transition-colors flex items-center gap-1.5"
-            >
-              <span>↻ Refresh</span>
-            </button>
-            <button
-              onClick={handleLogout}
-              className="text-xs font-bold px-3.5 py-2 rounded-xl bg-red-50 text-red-600 hover:bg-red-100 border border-red-200 transition-colors"
-            >
-              Sign Out
-            </button>
-          </div>
+            <div className="bg-white rounded-3xl p-4 sm:p-5 border border-slate-200 shadow-sm space-y-1">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                In-Flight / Queued
+              </span>
+              <div className="text-xl sm:text-2xl font-black text-amber-600">
+                {kpis.inFlightCount}
+              </div>
+              <p className="text-[11px] text-slate-500">Delivering or queued</p>
+            </div>
 
-        </div>
-
-        {/* Status Filter Badges */}
-        <div className="flex gap-2 overflow-x-auto pt-1 text-xs border-t border-slate-100">
-          <span className="text-slate-400 font-bold uppercase text-[10px] self-center mr-1">Status:</span>
-          {["", "COMPLETED", "PROCESSING", "PAID", "PENDING", "FAILED"].map((s) => {
-            const isActive = filterStatus === s;
-            const label = s === "" ? "All" : s;
-            return (
-              <button
-                key={s}
-                onClick={() => setFilterStatus(s)}
-                className={`px-3 py-1.5 rounded-xl font-bold whitespace-nowrap transition-colors ${
-                  isActive
-                    ? "bg-blue-600 text-white shadow-sm"
-                    : "bg-slate-50 text-slate-600 hover:bg-slate-100 border border-slate-200"
-                }`}
-              >
-                {label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Orders Operations Table */}
-      {loading ? (
-        <div className="py-20 text-center bg-white rounded-3xl border border-slate-200">
-          <div className="inline-block w-8 h-8 border-3 border-blue-600 border-t-transparent rounded-full animate-spin" />
-          <p className="text-xs text-slate-500 font-medium mt-3">Querying transaction records...</p>
-        </div>
-      ) : filteredOrders.length === 0 ? (
-        <div className="bg-white rounded-3xl p-12 text-center text-slate-500 border border-slate-200 text-xs">
-          No transactions match your search or filter criteria.
-        </div>
-      ) : (
-        <>
-          {/* DESKTOP TABLE VIEW */}
-          <div className="hidden lg:block bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider text-[11px]">
-                  <tr>
-                    <th className="px-5 py-4">Reference</th>
-                    <th className="px-4 py-4">Time</th>
-                    <th className="px-4 py-4">Recipient</th>
-                    <th className="px-4 py-4">Payer Phone</th>
-                    <th className="px-4 py-4">Telco</th>
-                    <th className="px-4 py-4">Package</th>
-                    <th className="px-4 py-4">Amount</th>
-                    <th className="px-4 py-4">Status</th>
-                    <th className="px-4 py-4">Provider Ref</th>
-                    <th className="px-5 py-4 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-                  {filteredOrders.map((o) => (
-                    <tr key={o.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="px-5 py-4 font-mono font-bold text-slate-900">{o.reference}</td>
-                      <td className="px-4 py-4 text-slate-500 whitespace-nowrap">
-                        {new Date(o.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                      </td>
-                      <td className="px-4 py-4 font-mono font-bold text-slate-900">
-                        {o.recipientPhone}
-                      </td>
-                      <td className="px-4 py-4 font-mono text-slate-500">
-                        {o.customerPhone}
-                      </td>
-                      <td className="px-4 py-4">
-                        <span className={`inline-block font-extrabold text-[11px] px-2 py-0.5 rounded-md ${
-                          o.networkCode === 'mtn'
-                            ? 'bg-[#FFCC00]/20 text-amber-900'
-                            : o.networkCode === 'telecel'
-                            ? 'bg-red-50 text-red-700'
-                            : 'bg-blue-50 text-blue-700'
-                        }`}>
-                          {o.network}
-                        </span>
-                      </td>
-                      <td className="px-4 py-4 font-semibold text-slate-800">{o.bundle}</td>
-                      <td className="px-4 py-4 font-black text-blue-700 whitespace-nowrap">
-                        GH₵ {o.amountGhs.toFixed(2)}
-                      </td>
-                      <td className="px-4 py-4 whitespace-nowrap">
-                        <span
-                          className={`inline-block text-[10px] font-extrabold px-2.5 py-0.5 rounded-full uppercase ${
-                            o.status === "COMPLETED"
-                              ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
-                              : o.status === "FAILED"
-                              ? "bg-red-100 text-red-800 border border-red-200"
-                              : o.status === "PAID"
-                              ? "bg-blue-100 text-blue-800 border border-blue-200"
-                              : "bg-amber-100 text-amber-800 border border-amber-200"
-                          }`}
-                        >
-                          {o.status}
-                        </span>
-                      </td>
-                      <td className="px-4 py-4 font-mono text-slate-500 text-[11px] truncate max-w-[120px]">
-                        {o.providerReference || "—"}
-                      </td>
-                      <td className="px-5 py-4 text-right whitespace-nowrap space-x-2">
-                        {o.status !== "COMPLETED" && (
-                          <button
-                            onClick={() => handleRetry(o.id)}
-                            disabled={retryingId === o.id}
-                            className="text-xs font-bold px-2.5 py-1 bg-amber-500 text-white rounded-xl hover:bg-amber-600 disabled:opacity-50 transition-colors"
-                          >
-                            {retryingId === o.id ? "Retrying..." : "Retry"}
-                          </button>
-                        )}
-                        <button
-                          onClick={() => setSelectedOrderLogs(o)}
-                          className="text-xs font-semibold px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl transition-colors"
-                        >
-                          Details
-                        </button>
-                        <Link
-                          href={`/order/${o.reference}`}
-                          target="_blank"
-                          className="text-xs font-bold text-blue-600 hover:underline"
-                        >
-                          Tracking
-                        </Link>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className="bg-white rounded-3xl p-4 sm:p-5 border border-slate-200 shadow-sm space-y-1">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Flagged / Stuck
+              </span>
+              <div className="text-xl sm:text-2xl font-black text-red-600">
+                {kpis.flaggedCount}
+              </div>
+              <p className="text-[11px] text-slate-500">Needs admin review</p>
             </div>
           </div>
 
-          {/* MOBILE CARDS VIEW */}
-          <div className="lg:hidden space-y-3">
-            {filteredOrders.map((o) => (
-              <div
-                key={o.id}
-                className="bg-white rounded-3xl p-5 shadow-sm border border-slate-200 space-y-3"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-mono text-xs font-bold text-slate-900">{o.reference}</span>
-                  <span
-                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
-                      o.status === "COMPLETED"
-                        ? "bg-emerald-100 text-emerald-800"
-                        : o.status === "FAILED"
-                        ? "bg-red-100 text-red-800"
-                        : o.status === "PAID"
-                        ? "bg-blue-100 text-blue-800"
-                        : "bg-amber-100 text-amber-800"
+          <div className="bg-white rounded-3xl p-4 sm:p-5 border border-slate-200 shadow-sm space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <input
+                type="text"
+                placeholder="Search reference, orderNumber, phone..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full lg:max-w-md min-h-[44px] px-4 py-2 rounded-2xl border border-slate-300 text-base font-medium focus:outline-none focus:border-blue-600 bg-slate-50"
+              />
+
+              <div className="flex flex-wrap gap-1.5 text-xs">
+                {[
+                  { code: "", label: "All Nets" },
+                  { code: "YELLO", label: "MTN" },
+                  { code: "mtn_xpress", label: "XPRESS" },
+                  { code: "AT_PREMIUM", label: "AT iShare" },
+                  { code: "AT_BIGTIME", label: "AT Big" },
+                  { code: "TELECEL", label: "Telecel" },
+                ].map((n) => (
+                  <button
+                    key={n.code}
+                    type="button"
+                    onClick={() => setFilterNetwork(n.code)}
+                    className={`min-h-[44px] px-3 py-1.5 rounded-xl font-bold transition-colors ${
+                      filterNetwork === n.code
+                        ? "bg-slate-900 text-white"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                     }`}
                   >
-                    {o.status}
-                  </span>
+                    {n.label}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={fetchOrders}
+                className="min-h-[44px] text-xs font-bold px-4 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50"
+              >
+                ↻ Refresh
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100 text-xs">
+              {["", "DELIVERED", "DELIVERING", "QUEUED", "PAID", "FAILED", "CANCELLED"].map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setFilterStatus(s)}
+                  className={`min-h-[44px] px-3 py-1.5 rounded-xl font-bold transition-colors ${
+                    filterStatus === s
+                      ? "bg-blue-600 text-white"
+                      : "bg-slate-50 text-slate-600 border border-slate-200 hover:bg-slate-100"
+                  }`}
+                >
+                  {s === "" ? "All Statuses" : s}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {loadingOrders ? (
+            <div className="py-16 text-center bg-white rounded-3xl border border-slate-200">
+              <div className="inline-block w-8 h-8 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
+            </div>
+          ) : filteredOrders.length === 0 ? (
+            <div className="bg-white rounded-3xl p-10 text-center text-slate-500 border border-slate-200 text-xs">
+              No orders match your filter.
+            </div>
+          ) : (
+            <>
+              {/* Desktop Table */}
+              <div className="hidden lg:block bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase text-[11px]">
+                      <tr>
+                        <th className="px-4 py-3.5">Reference</th>
+                        <th className="px-4 py-3.5">Recipient</th>
+                        <th className="px-4 py-3.5">Network / Bundle</th>
+                        <th className="px-4 py-3.5">Amount</th>
+                        <th className="px-4 py-3.5">Status</th>
+                        <th className="px-4 py-3.5">Refunds</th>
+                        <th className="px-4 py-3.5">Provider Order#</th>
+                        <th className="px-4 py-3.5 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredOrders.map((o) => (
+                        <tr key={o.id} className="hover:bg-slate-50/70">
+                          <td className="px-4 py-3.5 font-mono font-bold text-slate-900">
+                            {o.reference}
+                            {o.isStuck && (
+                              <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-red-100 text-red-700">
+                                STUCK
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3.5 font-mono font-semibold">{o.recipientPhone}</td>
+                          <td className="px-4 py-3.5">
+                            <span className="font-bold text-slate-800">{o.network}</span>
+                            <span className="text-slate-500 block text-[11px]">{o.bundle}</span>
+                          </td>
+                          <td className="px-4 py-3.5 font-black text-blue-700">
+                            GH₵ {o.amountGhs.toFixed(2)}
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <span
+                              className={`inline-block text-[10px] font-extrabold px-2.5 py-0.5 rounded-full uppercase ${
+                                o.status === "DELIVERED"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : o.status === "FAILED" || o.status === "CANCELLED"
+                                  ? "bg-red-100 text-red-800"
+                                  : "bg-amber-100 text-amber-800"
+                              }`}
+                            >
+                              {o.status}
+                            </span>
+                            {o.providerStatus && (
+                              <span className="block text-[10px] text-slate-400 mt-0.5">
+                                Prov: {o.providerStatus}
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3.5 text-[11px]">
+                            <div>Cust: <strong>{o.customerRefundStatus ?? "NONE"}</strong></div>
+                            <div className="text-slate-400">Prov: {o.providerRefundStatus ?? "NONE"}</div>
+                          </td>
+                          <td className="px-4 py-3.5 font-mono text-[11px] text-slate-600">
+                            {o.providerOrderNumber || o.providerReference || "—"}
+                          </td>
+                          <td className="px-4 py-3.5 text-right whitespace-nowrap space-x-1.5">
+                            {(o.status === "FAILED" || o.status === "QUEUED" || o.status === "CANCELLED") && (
+                              <button
+                                type="button"
+                                onClick={() => runOrderAction(o.reference, "retry")}
+                                disabled={actionBusyId === `${o.reference}:retry`}
+                                className="min-h-[36px] px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-lg disabled:opacity-50"
+                              >
+                                Retry
+                              </button>
+                            )}
+                            {o.status !== "DELIVERED" && o.customerRefundStatus !== "REFUNDED" && (
+                              <button
+                                type="button"
+                                onClick={() => runOrderAction(o.reference, "refund_customer")}
+                                disabled={actionBusyId === `${o.reference}:refund_customer`}
+                                className="min-h-[36px] px-2.5 py-1 bg-red-600 hover:bg-red-700 text-white font-bold rounded-lg disabled:opacity-50"
+                              >
+                                Customer Refund
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled
+                              title="Provider refund endpoint format not configured yet"
+                              className="min-h-[36px] px-2.5 py-1 bg-slate-100 text-slate-400 font-semibold rounded-lg cursor-not-allowed"
+                            >
+                              Prov Refund (Not configured)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedOrderLogs(o)}
+                              className="min-h-[36px] px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg"
+                            >
+                              Details
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
+              </div>
 
-                <div className="grid grid-cols-2 gap-2 text-xs text-slate-600 bg-slate-50 rounded-2xl p-3">
-                  <div>
-                    <span className="text-[10px] uppercase font-bold text-slate-400 block">
-                      Recipient
-                    </span>
-                    <span className="font-semibold text-slate-800 font-mono">{o.recipientPhone}</span>
-                    <span className="text-[10px] text-slate-500 block">({o.network})</span>
-                  </div>
-                  <div>
-                    <span className="text-[10px] uppercase font-bold text-slate-400 block">Bundle</span>
-                    <span className="font-semibold text-slate-800">{o.bundle}</span>
-                  </div>
-                  <div>
-                    <span className="text-[10px] uppercase font-bold text-slate-400 block">Amount</span>
-                    <span className="font-bold text-blue-700">GH₵ {o.amountGhs.toFixed(2)}</span>
-                  </div>
-                  <div>
-                    <span className="text-[10px] uppercase font-bold text-slate-400 block">Gateway</span>
-                    <span className="font-medium text-slate-700">{o.paymentGateway.toUpperCase()}</span>
-                  </div>
-                </div>
-
-                {o.failureReason && (
-                  <div className="p-2.5 bg-red-50 text-red-700 text-[11px] rounded-xl font-medium">
-                    Failure: {o.failureReason}
-                  </div>
-                )}
-
-                <div className="flex items-center justify-between pt-1 text-xs">
-                  <span className="text-[11px] text-slate-400">
-                    {new Date(o.createdAt).toLocaleDateString()}
-                  </span>
-                  <div className="flex items-center gap-2">
-                    {o.status !== "COMPLETED" && (
-                      <button
-                        onClick={() => handleRetry(o.id)}
-                        disabled={retryingId === o.id}
-                        className="text-xs font-bold px-3 py-1 bg-amber-500 text-white rounded-xl hover:bg-amber-600 disabled:opacity-50"
+              {/* Mobile Stacked Cards */}
+              <div className="lg:hidden space-y-3">
+                {filteredOrders.map((o) => (
+                  <div
+                    key={o.id}
+                    className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-bold text-slate-900 truncate">
+                        {o.reference}
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase shrink-0 ${
+                          o.status === "DELIVERED"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : o.status === "FAILED" || o.status === "CANCELLED"
+                            ? "bg-red-100 text-red-800"
+                            : "bg-amber-100 text-amber-800"
+                        }`}
                       >
-                        {retryingId === o.id ? "Retrying..." : "Retry"}
-                      </button>
+                        {o.status}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 rounded-2xl p-3">
+                      <div>
+                        <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                          Recipient
+                        </span>
+                        <span className="font-mono font-bold text-slate-900">{o.recipientPhone}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                          Package
+                        </span>
+                        <span className="font-semibold text-slate-900">{o.network} • {o.bundle}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                          Amount
+                        </span>
+                        <span className="font-black text-blue-700">GH₵ {o.amountGhs.toFixed(2)}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                          Refunds
+                        </span>
+                        <span className="font-semibold text-slate-700">
+                          Cust: {o.customerRefundStatus ?? "NONE"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {o.flagReason && (
+                      <div className="p-2.5 bg-red-50 text-red-700 text-[11px] rounded-xl font-medium">
+                        {o.flagReason}
+                      </div>
                     )}
-                    <button
-                      onClick={() => setSelectedOrderLogs(o)}
-                      className="text-xs font-semibold px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl"
-                    >
-                      Details
-                    </button>
+
+                    <div className="flex flex-wrap gap-2">
+                      {(o.status === "FAILED" || o.status === "QUEUED" || o.status === "CANCELLED") && (
+                        <button
+                          type="button"
+                          onClick={() => runOrderAction(o.reference, "retry")}
+                          className="min-h-[44px] flex-1 px-3 py-2 bg-amber-500 text-white rounded-xl text-xs font-bold"
+                        >
+                          Retry
+                        </button>
+                      )}
+                      {o.status !== "DELIVERED" && o.customerRefundStatus !== "REFUNDED" && (
+                        <button
+                          type="button"
+                          onClick={() => runOrderAction(o.reference, "refund_customer")}
+                          className="min-h-[44px] flex-1 px-3 py-2 bg-red-600 text-white rounded-xl text-xs font-bold"
+                        >
+                          Customer Refund
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled
+                        className="min-h-[44px] px-3 py-2 bg-slate-100 text-slate-400 rounded-xl text-xs font-semibold cursor-not-allowed"
+                      >
+                        Prov Refund (Not configured)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedOrderLogs(o)}
+                        className="min-h-[44px] px-3 py-2 bg-slate-100 text-slate-700 rounded-xl text-xs font-semibold"
+                      >
+                        Details
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* ────────────────── TAB 2: BUNDLES & MARGINS ────────────────── */}
+      {activeTab === "bundles" && (
+        <div className="space-y-6">
+          <form
+            onSubmit={handleSaveBundle}
+            className="bg-white rounded-3xl p-5 sm:p-6 border border-slate-200 shadow-sm space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base sm:text-lg font-black text-slate-900">
+                {editingBundleId ? "Edit Bundle" : "Add New Bundle"}
+              </h2>
+              {editingBundleId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingBundleId(null);
+                    setBundleForm({
+                      networkKey: "YELLO",
+                      capacity: "",
+                      name: "",
+                      validity: "Non-Expiry",
+                      costPrice: "",
+                      sellingPrice: "",
+                      active: true,
+                      isPopular: false,
+                    });
+                  }}
+                  className="min-h-[44px] px-3 py-1.5 text-xs font-bold text-slate-600 bg-slate-100 rounded-xl"
+                >
+                  Cancel Edit
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                  Network
+                </label>
+                <select
+                  value={bundleForm.networkKey}
+                  onChange={(e) => setBundleForm({ ...bundleForm, networkKey: e.target.value })}
+                  className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold"
+                >
+                  {(networks.length > 0
+                    ? networks
+                    : [
+                        { networkKey: "YELLO", name: "MTN" },
+                        { networkKey: "mtn_xpress", name: "MTN XPRESS" },
+                        { networkKey: "AT_PREMIUM", name: "AirtelTigo iShare" },
+                        { networkKey: "AT_BIGTIME", name: "AirtelTigo Bigtime" },
+                        { networkKey: "TELECEL", name: "Telecel" },
+                      ]
+                  ).map((n) => (
+                    <option key={n.networkKey} value={n.networkKey}>
+                      {n.name} ({n.networkKey})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                  Capacity (GB, string)
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. 1 or 2.5"
+                  value={bundleForm.capacity}
+                  onChange={(e) => setBundleForm({ ...bundleForm, capacity: e.target.value })}
+                  className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 font-semibold"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                  Display Name (optional)
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. 1 GB Non-Expiry"
+                  value={bundleForm.name}
+                  onChange={(e) => setBundleForm({ ...bundleForm, name: e.target.value })}
+                  className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 font-semibold"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                  Validity
+                </label>
+                <input
+                  type="text"
+                  value={bundleForm.validity}
+                  onChange={(e) => setBundleForm({ ...bundleForm, validity: e.target.value })}
+                  className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 font-semibold"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                  Cost Price (GH₵)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  required
+                  value={bundleForm.costPrice}
+                  onChange={(e) => setBundleForm({ ...bundleForm, costPrice: e.target.value })}
+                  className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 font-semibold"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                  Selling Price (GH₵)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  required
+                  value={bundleForm.sellingPrice}
+                  onChange={(e) => setBundleForm({ ...bundleForm, sellingPrice: e.target.value })}
+                  className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-300 font-semibold"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
+              <div className="flex flex-wrap items-center gap-4 text-xs font-semibold">
+                <label className="min-h-[44px] flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bundleForm.active}
+                    onChange={(e) => setBundleForm({ ...bundleForm, active: e.target.checked })}
+                    className="w-5 h-5"
+                  />
+                  <span>Active (Visible)</span>
+                </label>
+                <label className="min-h-[44px] flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bundleForm.isPopular}
+                    onChange={(e) => setBundleForm({ ...bundleForm, isPopular: e.target.checked })}
+                    className="w-5 h-5"
+                  />
+                  <span>Popular Badge</span>
+                </label>
+                <span className="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-800 font-bold">
+                  Margin: GH₵ {Number.isFinite(formMargin) ? formMargin.toFixed(2) : "0.00"}
+                </span>
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingBundle}
+                className="min-h-[44px] px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-extrabold text-xs rounded-xl shadow-md disabled:opacity-50"
+              >
+                {savingBundle ? "Saving..." : editingBundleId ? "Update Bundle" : "Add Bundle"}
+              </button>
+            </div>
+          </form>
+
+          {loadingBundles ? (
+            <div className="py-12 text-center bg-white rounded-3xl border border-slate-200">
+              <div className="inline-block w-7 h-7 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
+            </div>
+          ) : bundles.length === 0 ? (
+            <div className="bg-white rounded-3xl p-10 text-center text-slate-500 border border-slate-200 text-xs">
+              No bundles configured yet. Use the form above to add your bundles and real prices.
+            </div>
+          ) : (
+            <>
+              {/* Desktop Bundles Table */}
+              <div className="hidden lg:block bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase text-[11px]">
+                      <tr>
+                        <th className="px-4 py-3.5">Network</th>
+                        <th className="px-4 py-3.5">Capacity</th>
+                        <th className="px-4 py-3.5">Name / Validity</th>
+                        <th className="px-4 py-3.5">Cost</th>
+                        <th className="px-4 py-3.5">Selling</th>
+                        <th className="px-4 py-3.5">Margin</th>
+                        <th className="px-4 py-3.5">Status</th>
+                        <th className="px-4 py-3.5 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {bundles.map((b) => (
+                        <tr key={b.id} className="hover:bg-slate-50/70">
+                          <td className="px-4 py-3.5 font-bold">
+                            {b.network}
+                            <span className="block font-mono text-[10px] text-slate-400">
+                              {b.networkKey}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3.5 font-extrabold">{b.capacity} GB</td>
+                          <td className="px-4 py-3.5">
+                            <span className="font-semibold text-slate-800">{b.name}</span>
+                            <span className="block text-[11px] text-slate-400">{b.validity}</span>
+                          </td>
+                          <td className="px-4 py-3.5 font-mono">GH₵ {b.costPrice.toFixed(2)}</td>
+                          <td className="px-4 py-3.5 font-mono font-bold text-blue-700">
+                            GH₵ {b.sellingPrice.toFixed(2)}
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <span
+                              className={`font-bold ${
+                                b.marginGhs >= 0 ? "text-emerald-700" : "text-red-600"
+                              }`}
+                            >
+                              GH₵ {b.marginGhs.toFixed(2)} ({b.marginPct}%)
+                            </span>
+                          </td>
+                          <td className="px-4 py-3.5">
+                            <span
+                              className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase ${
+                                b.active
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : "bg-slate-200 text-slate-600"
+                              }`}
+                            >
+                              {b.active ? "Active" : "Hidden"}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3.5 text-right whitespace-nowrap space-x-1.5">
+                            <button
+                              type="button"
+                              onClick={() => startEditBundle(b)}
+                              className="min-h-[36px] px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-lg"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleBundleActive(b)}
+                              className="min-h-[36px] px-2.5 py-1 bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold rounded-lg"
+                            >
+                              {b.active ? "Hide" : "Show"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteBundle(b.id)}
+                              className="min-h-[36px] px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 font-bold rounded-lg"
+                            >
+                              Delete
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Mobile Bundles Stacked Cards */}
+              <div className="lg:hidden space-y-3">
+                {bundles.map((b) => (
+                  <div
+                    key={b.id}
+                    className="bg-white rounded-3xl p-4 border border-slate-200 shadow-sm space-y-3 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <span className="font-extrabold text-slate-900 text-sm">
+                          {b.network} • {b.capacity} GB
+                        </span>
+                        <span className="block text-[11px] text-slate-500">
+                          {b.networkKey} • {b.validity}
+                        </span>
+                      </div>
+                      <span
+                        className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase ${
+                          b.active ? "bg-emerald-100 text-emerald-800" : "bg-slate-200 text-slate-600"
+                        }`}
+                      >
+                        {b.active ? "Active" : "Hidden"}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 bg-slate-50 p-3 rounded-2xl">
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase font-bold block">Cost</span>
+                        <span className="font-bold">GH₵ {b.costPrice.toFixed(2)}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase font-bold block">Sell</span>
+                        <span className="font-bold text-blue-700">GH₵ {b.sellingPrice.toFixed(2)}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase font-bold block">Margin</span>
+                        <span className={`font-bold ${b.marginGhs >= 0 ? "text-emerald-700" : "text-red-600"}`}>
+                          GH₵ {b.marginGhs.toFixed(2)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => startEditBundle(b)}
+                        className="min-h-[44px] flex-1 bg-slate-100 font-bold rounded-xl"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleBundleActive(b)}
+                        className="min-h-[44px] flex-1 bg-amber-100 text-amber-900 font-bold rounded-xl"
+                      >
+                        {b.active ? "Hide" : "Show"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteBundle(b.id)}
+                        className="min-h-[44px] flex-1 bg-red-50 text-red-700 font-bold rounded-xl"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* ────────────────── TAB 3: PROVIDER TOOLS ────────────────── */}
+      {activeTab === "provider" && (
+        <div className="space-y-6">
+          {loadingProvider || !providerData ? (
+            <div className="py-16 text-center bg-white rounded-3xl border border-slate-200">
+              <div className="inline-block w-8 h-8 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
+            </div>
+          ) : (
+            <>
+              {/* Wallet Balance & Alerts */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div
+                  className={`rounded-3xl p-5 border shadow-sm space-y-2 ${
+                    providerData.providerState.isLowBalance
+                      ? "bg-red-50 border-red-300"
+                      : "bg-white border-slate-200"
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                      DataHubGH Wallet Balance
+                    </span>
+                    {providerData.providerState.isLowBalance && (
+                      <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-red-600 text-white">
+                        Low Balance Warning
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-3xl font-black text-slate-900">
+                    {providerData.providerState.walletBalanceGhs !== null
+                      ? `GH₵ ${providerData.providerState.walletBalanceGhs.toFixed(2)}`
+                      : "Not synced yet"}
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    Alert threshold: GH₵ {providerData.providerState.lowBalanceThresholdGhs.toFixed(2)} •{" "}
+                    {providerData.providerState.lastBalanceUpdateAt
+                      ? `Updated ${new Date(providerData.providerState.lastBalanceUpdateAt).toLocaleString()}`
+                      : "Captured from /data-purchase responses"}
+                  </p>
+                </div>
+
+                {/* Unconfirmed Endpoints & Auth Alerts */}
+                <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-sm space-y-2.5 text-xs">
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-500 block">
+                    Provider Status & Endpoints
+                  </span>
+                  {providerData.providerState.alertMessage && (
+                    <div className="p-2.5 bg-red-50 border border-red-200 text-red-800 rounded-xl font-semibold">
+                      Alert: {providerData.providerState.alertMessage}
+                    </div>
+                  )}
+                  <div className="flex justify-between py-1 border-b border-slate-100">
+                    <span className="text-slate-500">/beneficiaries</span>
+                    <span className="font-bold text-amber-700">Not configured (pending docs)</span>
+                  </div>
+                  <div className="flex justify-between py-1">
+                    <span className="text-slate-500">/refund (provider)</span>
+                    <span className="font-bold text-amber-700">Not configured (pending docs)</span>
                   </div>
                 </div>
               </div>
-            ))}
-          </div>
-        </>
+
+              {/* Rate-Limit Usage */}
+              <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-sm space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-black text-slate-900 uppercase tracking-wider">
+                    Rate-Limit Usage
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={fetchProviderTools}
+                    className="min-h-[44px] px-3 py-1.5 text-xs font-bold rounded-xl border border-slate-200 hover:bg-slate-50"
+                  >
+                    ↻ Refresh
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  {[
+                    { label: "Overall / Min", ...providerData.rateLimitUsage.minute },
+                    { label: "Overall / Hour", ...providerData.rateLimitUsage.hour },
+                    { label: "Overall / Day", ...providerData.rateLimitUsage.day },
+                  ].map((item) => {
+                    const pct = Math.min(100, Math.round((item.used / item.limit) * 100));
+                    return (
+                      <div key={item.label} className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                        <div className="flex justify-between font-bold">
+                          <span>{item.label}</span>
+                          <span>{item.used} / {item.limit}</span>
+                        </div>
+                        <div className="h-2 bg-slate-200 rounded-full overflow-hidden">
+                          <div className="h-full bg-blue-600" style={{ width: `${pct}%` }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                  {providerData.rateLimitUsage.endpointsPerMinute.map((ep) => (
+                    <div key={ep.endpoint} className="p-3 rounded-2xl border border-slate-200 flex justify-between">
+                      <span className="font-mono font-bold text-slate-700">{ep.endpoint}</span>
+                      <span className="font-black text-slate-900">{ep.used}/{ep.limit}/m</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Failed, Queued & Stuck Orders */}
+              <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-sm space-y-3">
+                <h2 className="text-sm font-black text-slate-900 uppercase tracking-wider">
+                  Failed, Queued & Stuck Orders ({providerData.attentionOrders.length})
+                </h2>
+
+                {providerData.attentionOrders.length === 0 ? (
+                  <p className="text-xs text-slate-500">No failed or stuck orders right now.</p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {providerData.attentionOrders.map((o) => (
+                      <div
+                        key={o.reference}
+                        className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono font-bold text-slate-900">{o.reference}</span>
+                            <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-800 text-[10px] font-bold">
+                              {o.isStuck ? "STUCK" : o.status}
+                            </span>
+                          </div>
+                          <p className="text-slate-600">
+                            {o.network} • {o.bundle} • GH₵ {o.amountGhs.toFixed(2)}
+                          </p>
+                          {o.flagReason && <p className="text-red-700 font-semibold">{o.flagReason}</p>}
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => runOrderAction(o.reference, "retry")}
+                            className="min-h-[44px] px-3.5 py-2 bg-amber-500 text-white rounded-xl font-bold"
+                          >
+                            Retry
+                          </button>
+                          {o.customerRefundStatus !== "REFUNDED" && (
+                            <button
+                              type="button"
+                              onClick={() => runOrderAction(o.reference, "refund_customer")}
+                              className="min-h-[44px] px-3.5 py-2 bg-red-600 text-white rounded-xl font-bold"
+                            >
+                              Customer Refund
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled
+                            className="min-h-[44px] px-3.5 py-2 bg-slate-200 text-slate-500 rounded-xl font-semibold cursor-not-allowed"
+                          >
+                            Provider Refund (Not configured)
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Masked Provider Call Log */}
+              <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-sm space-y-3">
+                <h2 className="text-sm font-black text-slate-900 uppercase tracking-wider">
+                  Masked Provider Call Log
+                </h2>
+
+                {providerData.callLogs.length === 0 ? (
+                  <p className="text-xs text-slate-500">No provider API calls recorded yet.</p>
+                ) : (
+                  <>
+                    <div className="hidden lg:block overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase text-[11px]">
+                          <tr>
+                            <th className="px-3 py-3">Time</th>
+                            <th className="px-3 py-3">Endpoint</th>
+                            <th className="px-3 py-3">Order</th>
+                            <th className="px-3 py-3">Phone (Masked)</th>
+                            <th className="px-3 py-3">API Key</th>
+                            <th className="px-3 py-3">HTTP</th>
+                            <th className="px-3 py-3">Status / Message</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {providerData.callLogs.map((log) => (
+                            <tr key={log.id}>
+                              <td className="px-3 py-2.5 text-slate-500 whitespace-nowrap">
+                                {new Date(log.createdAt).toLocaleTimeString()}
+                              </td>
+                              <td className="px-3 py-2.5 font-mono font-bold">{log.endpoint}</td>
+                              <td className="px-3 py-2.5 font-mono">{log.orderReference || "—"}</td>
+                              <td className="px-3 py-2.5 font-mono">{log.maskedPhone || "—"}</td>
+                              <td className="px-3 py-2.5 font-mono text-slate-500">{log.maskedApiKey}</td>
+                              <td className="px-3 py-2.5 font-bold">{log.httpStatus}</td>
+                              <td className="px-3 py-2.5">
+                                <span className={log.success ? "text-emerald-700 font-semibold" : "text-red-700 font-semibold"}>
+                                  {log.internalError || log.providerStatus}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="lg:hidden space-y-2.5">
+                      {providerData.callLogs.map((log) => (
+                        <div key={log.id} className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-1 text-xs">
+                          <div className="flex justify-between font-bold">
+                            <span className="font-mono">{log.endpoint}</span>
+                            <span>HTTP {log.httpStatus}</span>
+                          </div>
+                          <div className="text-slate-500 font-mono text-[11px]">
+                            Phone: {log.maskedPhone || "—"} • Key: {log.maskedApiKey}
+                          </div>
+                          <div className={log.success ? "text-emerald-700 font-semibold" : "text-red-700 font-semibold"}>
+                            {log.internalError || log.providerStatus}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            </>
+          )}
+        </div>
       )}
 
-      {/* Audit Log / Order Inspection Drawer Modal */}
+      {/* Order Inspector Modal */}
       {selectedOrderLogs && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-lg rounded-3xl p-6 shadow-2xl space-y-4 max-h-[85vh] overflow-y-auto">
@@ -468,7 +1275,7 @@ export default function AdminDashboardPage() {
               <button
                 type="button"
                 onClick={() => setSelectedOrderLogs(null)}
-                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center font-bold"
+                className="min-w-[44px] min-h-[44px] rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center font-bold"
               >
                 ✕
               </button>
@@ -476,52 +1283,55 @@ export default function AdminDashboardPage() {
 
             <div className="space-y-2 text-xs text-slate-700">
               <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-500">Recipient Phone:</span>
-                <span className="font-mono font-bold text-slate-900">{selectedOrderLogs.recipientPhone}</span>
+                <span className="text-slate-500">Recipient:</span>
+                <span className="font-mono font-bold">{selectedOrderLogs.recipientPhone}</span>
               </div>
               <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-500">Payer Phone (MoMo):</span>
-                <span className="font-mono font-bold text-slate-900">{selectedOrderLogs.customerPhone}</span>
+                <span className="text-slate-500">Network / Bundle:</span>
+                <span className="font-bold">{selectedOrderLogs.network} — {selectedOrderLogs.bundle}</span>
               </div>
               <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-500">Network:</span>
-                <span className="font-bold text-slate-900">{selectedOrderLogs.network}</span>
+                <span className="text-slate-500">Provider Order #:</span>
+                <span className="font-mono font-bold">{selectedOrderLogs.providerOrderNumber || "N/A"}</span>
               </div>
               <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-500">Data Package:</span>
-                <span className="font-bold text-slate-900">{selectedOrderLogs.bundle}</span>
+                <span className="text-slate-500">Provider Ref:</span>
+                <span className="font-mono">{selectedOrderLogs.providerReference || "N/A"}</span>
               </div>
               <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-500">Amount Charged:</span>
-                <span className="font-bold text-blue-700">GH₵ {selectedOrderLogs.amountGhs.toFixed(2)}</span>
+                <span className="text-slate-500">Customer Refund:</span>
+                <span className="font-bold">{selectedOrderLogs.customerRefundStatus ?? "NONE"}</span>
               </div>
               <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-500">Payment Gateway:</span>
-                <span className="font-mono">{selectedOrderLogs.paymentGateway} (Ref: {selectedOrderLogs.gatewayReference || "N/A"})</span>
-              </div>
-              <div className="flex justify-between py-1 border-b border-slate-100">
-                <span className="text-slate-500">Fulfillment Provider:</span>
-                <span className="font-mono">{selectedOrderLogs.dataProvider} (Ref: {selectedOrderLogs.providerReference || "N/A"})</span>
+                <span className="text-slate-500">Provider Refund:</span>
+                <span className="font-bold">{selectedOrderLogs.providerRefundStatus ?? "NONE"}</span>
               </div>
               {selectedOrderLogs.failureReason && (
-                <div className="p-3 bg-red-50 text-red-700 rounded-xl font-medium mt-2">
-                  Failure Reason: {selectedOrderLogs.failureReason}
+                <div className="p-3 bg-red-50 text-red-700 rounded-xl font-medium">
+                  Internal Error: {selectedOrderLogs.failureReason}
                 </div>
               )}
             </div>
 
-            <div className="pt-2">
-              <button
-                onClick={() => setSelectedOrderLogs(null)}
-                className="w-full py-2.5 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-slate-800 transition-colors"
+            <div className="flex gap-2 pt-2">
+              <Link
+                href={`/order/${selectedOrderLogs.reference}`}
+                target="_blank"
+                className="min-h-[44px] flex-1 flex items-center justify-center bg-blue-600 text-white rounded-xl text-xs font-bold"
               >
-                Close Inspector
+                Customer Tracking View
+              </Link>
+              <button
+                type="button"
+                onClick={() => setSelectedOrderLogs(null)}
+                className="min-h-[44px] flex-1 bg-slate-900 text-white rounded-xl text-xs font-bold"
+              >
+                Close
               </button>
             </div>
           </div>
         </div>
       )}
-
     </div>
   );
 }

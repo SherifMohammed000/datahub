@@ -1,4 +1,9 @@
-import type { PaymentGateway, GatewayInitResult, GatewayVerifyResult } from "./types";
+import type {
+  PaymentGateway,
+  GatewayInitResult,
+  GatewayVerifyResult,
+  GatewayRefundResult,
+} from "./types";
 
 const BASE_URL = "https://api.paystack.co";
 
@@ -106,6 +111,62 @@ export const paystackGateway: PaymentGateway = {
         status: "PENDING",
         gatewayReference: gatewayRef,
         message: err instanceof Error ? err.message : String(err),
+      };
+    }
+  },
+
+  async refundPayment(
+    gatewayRef: string,
+    amountGhs: number,
+    reason = "Data bundle delivery failed"
+  ): Promise<GatewayRefundResult> {
+    const secretKey = process.env.PAYSTACK_SECRET_KEY ?? "";
+    if (!secretKey) {
+      return {
+        success: false,
+        status: "FAILED",
+        message: "PAYSTACK_SECRET_KEY is not configured.",
+      };
+    }
+
+    const amountPesewas = Math.round(amountGhs * 100);
+    try {
+      const res = await fetch(`${BASE_URL}/refund`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${secretKey}`,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          transaction: gatewayRef,
+          amount: amountPesewas,
+          merchant_note: reason,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.status) {
+        const refundId = data.data?.id ? String(data.data.id) : gatewayRef;
+        const remoteStatus = String(data.data?.status ?? "pending").toLowerCase();
+        return {
+          success: true,
+          refundReference: refundId,
+          status: remoteStatus === "processed" ? "REFUNDED" : "PENDING",
+          message: String(data.message ?? "Paystack refund initiated"),
+        };
+      }
+
+      return {
+        success: false,
+        status: "FAILED",
+        message: String(data.message ?? `Paystack refund error (HTTP ${res.status})`),
+      };
+    } catch (err) {
+      return {
+        success: false,
+        status: "FAILED",
+        message: `Paystack refund error: ${err instanceof Error ? err.message : String(err)}`,
       };
     }
   },

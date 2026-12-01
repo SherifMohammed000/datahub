@@ -1,4 +1,9 @@
-import type { PaymentGateway, GatewayInitResult, GatewayVerifyResult } from "./types";
+import type {
+  PaymentGateway,
+  GatewayInitResult,
+  GatewayVerifyResult,
+  GatewayRefundResult,
+} from "./types";
 
 const BASE_URL = "https://api-checkout.hubtel.com/v2";
 
@@ -99,5 +104,19 @@ export const hubtelGateway: PaymentGateway = {
         message: err instanceof Error ? err.message : String(err),
       };
     }
+  },
+
+  async refundPayment(
+    _gatewayRef: string,
+    _amountGhs: number,
+    _reason?: string
+  ): Promise<GatewayRefundResult> {
+    // TODO: Confirm Hubtel Merchant Online Checkout refund endpoint & payload schema for this merchant tier before sending live refund requests.
+    return {
+      success: false,
+      notConfigured: true,
+      status: "FAILED",
+      message: "Hubtel automated gateway refund is not configured yet (pending merchant refund endpoint confirmation).",
+    };
   },
 };

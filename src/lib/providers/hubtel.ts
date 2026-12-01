@@ -15,7 +15,7 @@ export const hubtelProvider: DataProvider = {
   async fetchBundles(networkCode: string): Promise<BundleItem[]> {
     const clientId = process.env.HUBTEL_CLIENT_ID;
     if (!clientId) {
-      return mockProvider.fetchBundles(networkCode);
+      return (await mockProvider.fetchBundles?.(networkCode)) ?? [];
     }
 
     try {
@@ -42,7 +42,7 @@ export const hubtelProvider: DataProvider = {
     } catch {
       // Fallback to default catalogue if Hubtel API is unreachable
     }
-    return mockProvider.fetchBundles(networkCode);
+    return (await mockProvider.fetchBundles?.(networkCode)) ?? [];
   },
 
   async fulfillBundle(
