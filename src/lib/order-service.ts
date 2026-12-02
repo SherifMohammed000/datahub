@@ -121,13 +121,17 @@ export async function createOrder(params: CreateOrderParams) {
 
   await createOrderRecord(order);
 
+  const resolvedCallbackUrl = callbackUrl.includes("CALLBACK_REF")
+    ? callbackUrl.replace("CALLBACK_REF", encodeURIComponent(order.reference))
+    : callbackUrl;
+
   // Initialize Payment with Gateway
   const initResult = await gateway.initializePayment(
     order.reference,
     order.amountGhs,
     order.customerPhone,
     order.networkKey,
-    callbackUrl
+    resolvedCallbackUrl
   );
 
   if (!initResult.success) {
@@ -199,6 +203,58 @@ export async function processPaymentSuccess(orderRef: string, gatewayRef?: strin
   );
 
   await fulfillOrder(order.reference, false);
+}
+
+/**
+ * Verify a PENDING_PAYMENT order directly with the payment gateway (e.g., Paystack redirect callback).
+ */
+export async function verifyAndSyncOrderPayment(orderRef: string): Promise<void> {
+  const order = await getOrderByReference(orderRef);
+  if (!order || order.status !== "PENDING_PAYMENT") return;
+  if (order.paymentGateway === "mock") return;
+
+  const gateway = getGateway(order.paymentGateway);
+  const verifyRef = order.gatewayReference || order.reference;
+  const verifyRes = await gateway.verifyPayment(verifyRef);
+
+  if (verifyRes.success && verifyRes.status === "PAID") {
+    const paidGhs = verifyRes.amountPaidGhs ?? 0;
+    if (paidGhs + 0.01 < order.amountGhs) {
+      await updateOrderRecord(
+        order.reference,
+        {
+          status: "FAILED",
+          needsAdminAttention: true,
+          flagReason: `Underpaid Paystack amount: expected GH₵ ${order.amountGhs}, got GH₵ ${paidGhs}`,
+          failureReason: "Payment amount mismatch",
+          customerMessage: "Payment amount did not match the bundle price. Contact support.",
+        },
+        {
+          event: "PAYMENT_AMOUNT_MISMATCH",
+          details: `Expected ${order.amountGhs}, received ${paidGhs}`,
+        }
+      );
+      return;
+    }
+
+    await processPaymentSuccess(order.reference, verifyRes.gatewayReference);
+    return;
+  }
+
+  if (verifyRes.status === "FAILED") {
+    await updateOrderRecord(
+      order.reference,
+      {
+        status: "FAILED",
+        failureReason: verifyRes.message,
+        customerMessage: "Payment was not completed. You have not been charged.",
+      },
+      {
+        event: "PAYMENT_FAILED",
+        details: verifyRes.message,
+      }
+    );
+  }
 }
 
 /**

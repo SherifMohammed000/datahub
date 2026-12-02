@@ -1,6 +1,5 @@
 import type { DataProvider } from "./types";
 import { mockProvider } from "./mock";
-import { hubtelProvider } from "./hubtel";
 import { genericProvider } from "./generic";
 import { datahubGhProvider } from "./datahubgh";
 
@@ -11,8 +10,6 @@ export function getProvider(name?: string): DataProvider {
   switch (target) {
     case "datahubgh":
       return datahubGhProvider;
-    case "hubtel":
-      return hubtelProvider;
     case "generic":
       return genericProvider;
     default:

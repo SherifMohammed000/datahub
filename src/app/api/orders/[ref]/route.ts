@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getOrderByReference, type OrderStatus } from "@/lib/firestore";
+import { verifyAndSyncOrderPayment } from "@/lib/order-service";
 import { priceLabel, volumeLabel } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
@@ -27,13 +28,19 @@ export async function GET(
   const { ref } = params;
 
   try {
-    const order = await getOrderByReference(ref);
+    let order = await getOrderByReference(ref);
 
     if (!order) {
       return NextResponse.json(
         { success: false, error: "Order not found" },
         { status: 404 }
       );
+    }
+
+    // If customer returned from Paystack checkout before webhook fired, verify payment directly
+    if (order.status === "PENDING_PAYMENT" && order.paymentGateway === "paystack") {
+      await verifyAndSyncOrderPayment(ref);
+      order = (await getOrderByReference(ref)) ?? order;
     }
 
     const customerStatus = toCustomerStatus(order.status);

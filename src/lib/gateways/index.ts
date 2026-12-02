@@ -1,17 +1,24 @@
 import type { PaymentGateway } from "./types";
 import { mockGateway } from "./mock";
 import { paystackGateway } from "./paystack";
-import { hubtelGateway } from "./hubtel";
 
-export type { PaymentGateway, GatewayInitResult, GatewayVerifyResult } from "./types";
+export type {
+  PaymentGateway,
+  GatewayInitResult,
+  GatewayVerifyResult,
+  GatewayRefundResult,
+} from "./types";
 
 export function getGateway(name?: string): PaymentGateway {
-  const target = (name ?? process.env.PAYMENT_GATEWAY ?? "mock").toLowerCase();
-  switch (target) {
+  const configured =
+    name ??
+    process.env.PAYMENT_GATEWAY ??
+    (process.env.PAYSTACK_SECRET_KEY ? "paystack" : "mock");
+
+  switch (configured.toLowerCase()) {
     case "paystack":
       return paystackGateway;
-    case "hubtel":
-      return hubtelGateway;
+    case "mock":
     default:
       return mockGateway;
   }
