@@ -26,6 +26,16 @@ export default function OrderStatusPage() {
   const [order, setOrder] = useState<OrderData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [isSignedIn, setIsSignedIn] = useState(false);
+
+  useEffect(() => {
+    fetch("/api/user/me")
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.authenticated) setIsSignedIn(true);
+      })
+      .catch(() => {});
+  }, []);
 
   const fetchStatus = useCallback(async () => {
     if (!ref) return;
@@ -73,10 +83,10 @@ export default function OrderStatusPage() {
         <h2 className="text-lg font-extrabold text-slate-900">Order Not Found</h2>
         <p className="text-xs text-slate-500">{error || "Could not find reference."}</p>
         <Link
-          href="/"
+          href={isSignedIn ? "/dashboard" : "/"}
           className="min-h-[44px] inline-flex items-center px-5 py-2.5 bg-blue-600 text-white rounded-xl text-xs font-bold shadow-md"
         >
-          Return Home
+          {isSignedIn ? "Return to Dashboard" : "Return Home"}
         </Link>
       </div>
     );
@@ -239,11 +249,20 @@ export default function OrderStatusPage() {
           </div>
 
           <Link
-            href="/"
+            href={isSignedIn ? "/buy" : "/"}
             className="min-h-[48px] flex items-center justify-center w-full py-3.5 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-extrabold text-sm text-center rounded-2xl shadow-lg shadow-blue-500/25 transition-all"
           >
             Buy Another Bundle
           </Link>
+
+          {isSignedIn && (
+            <Link
+              href="/dashboard"
+              className="min-h-[44px] flex items-center justify-center w-full py-2.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 font-bold text-xs text-center rounded-2xl transition-colors"
+            >
+              ← Back to My Dashboard
+            </Link>
+          )}
         </div>
       </div>
     </div>

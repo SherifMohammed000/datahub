@@ -70,7 +70,7 @@ export default function UserDashboardPage() {
 
   const handleLogout = async () => {
     await fetch("/api/auth/logout", { method: "POST" });
-    router.push("/");
+    window.location.assign("/");
   };
 
   // Filtered orders

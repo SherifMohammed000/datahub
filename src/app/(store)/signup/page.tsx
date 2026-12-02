@@ -1,11 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 
 export default function SignUpPage() {
-  const router = useRouter();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
@@ -27,7 +25,7 @@ export default function SignUpPage() {
 
       const data = await res.json();
       if (res.ok && data.success) {
-        router.push("/dashboard");
+        window.location.assign("/dashboard");
       } else {
         setError(data.error || "Failed to create account.");
       }

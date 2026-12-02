@@ -1,11 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 
 export default function LoginPage() {
-  const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
@@ -25,7 +23,7 @@ export default function LoginPage() {
 
       const data = await res.json();
       if (res.ok && data.success) {
-        router.push("/dashboard");
+        window.location.assign("/dashboard");
       } else {
         setError(data.error || "Invalid email or password.");
       }

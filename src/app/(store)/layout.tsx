@@ -11,59 +11,47 @@ export default async function StoreLayout({
 
   return (
     <div className="min-h-full flex flex-col bg-slate-50">
-      {/* Customer Storefront Navbar */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-sm">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-          
-          {/* Brand Logo & Name */}
-          <Link href="/" className="flex items-center gap-3 group">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-700 to-indigo-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20 group-hover:scale-105 transition-transform">
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth="2.2"
-                  d="M13 10V3L4 14h7v7l9-11h-7z"
-                />
-              </svg>
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-extrabold text-lg sm:text-xl tracking-tight text-slate-900">
-                  {brandName}
-                </span>
-                <span className="text-[11px] px-2 py-0.5 font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-md">
-                  GH 🇬🇭
-                </span>
+      {/* Customer Storefront Navbar (hidden when signed in) */}
+      {!session && (
+        <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-sm">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+            
+            {/* Brand Logo & Name */}
+            <Link href="/" className="flex items-center gap-3 group">
+              <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-700 to-indigo-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20 group-hover:scale-105 transition-transform">
+                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth="2.2"
+                    d="M13 10V3L4 14h7v7l9-11h-7z"
+                  />
+                </svg>
               </div>
-              <p className="text-[11px] text-slate-500 font-medium leading-none">
-                Instant Ghana Telco Data Bundles
-              </p>
-            </div>
-          </Link>
-
-          {/* Customer Navigation with Account Actions */}
-          <nav className="flex items-center gap-2 sm:gap-3">
-            <Link
-              href={session ? "/buy" : "/"}
-              className={`min-h-[44px] items-center text-xs font-bold px-3 py-2 rounded-xl text-slate-600 hover:text-blue-600 hover:bg-slate-100 transition-colors ${
-                session ? "inline-flex" : "hidden sm:inline-flex"
-              }`}
-            >
-              Buy Bundles
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="font-extrabold text-lg sm:text-xl tracking-tight text-slate-900">
+                    {brandName}
+                  </span>
+                  <span className="text-[11px] px-2 py-0.5 font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-md">
+                    GH 🇬🇭
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 font-medium leading-none">
+                  Instant Ghana Telco Data Bundles
+                </p>
+              </div>
             </Link>
 
-            {session ? (
-              <div className="flex items-center gap-2">
-                <Link
-                  href="/dashboard"
-                  className="min-h-[44px] text-xs font-bold px-3.5 py-2 rounded-xl bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 transition-colors flex items-center gap-1.5"
-                >
-                  <span className="w-2 h-2 rounded-full bg-blue-600" />
-                  <span>My Dashboard</span>
-                </Link>
-              </div>
-            ) : (
+            {/* Customer Navigation with Account Actions */}
+            <nav className="flex items-center gap-2 sm:gap-3">
+              <Link
+                href="/"
+                className="min-h-[44px] hidden sm:inline-flex items-center text-xs font-bold px-3 py-2 rounded-xl text-slate-600 hover:text-blue-600 hover:bg-slate-100 transition-colors"
+              >
+                Buy Bundles
+              </Link>
+
               <div className="flex items-center gap-1.5 sm:gap-2.5">
                 <Link
                   href="/login"
@@ -78,11 +66,11 @@ export default async function StoreLayout({
                   Create Account
                 </Link>
               </div>
-            )}
-          </nav>
+            </nav>
 
-        </div>
-      </header>
+          </div>
+        </header>
+      )}
 
       {/* Main Content Area */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 pb-28 lg:pb-12">
