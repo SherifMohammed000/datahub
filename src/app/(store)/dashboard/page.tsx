@@ -88,15 +88,15 @@ export default function UserDashboardPage() {
 
   // Summary stats
   const stats = useMemo(() => {
-    const completed = orders.filter((o) => o.status === "COMPLETED");
+    const completed = orders.filter(
+      (o) => o.status === "Delivered" || o.status === "COMPLETED"
+    );
     const totalSpend = completed.reduce((sum, o) => sum + o.amountGhs, 0);
-    const syncedCount = orders.filter((o) => o.firebaseSynced).length;
 
     return {
       totalPurchases: orders.length,
       completedCount: completed.length,
       totalSpendGhs: totalSpend,
-      syncedCount,
     };
   }, [orders]);
 
@@ -135,14 +135,14 @@ export default function UserDashboardPage() {
 
         <div className="flex items-center gap-2.5">
           <Link
-            href="/"
-            className="flex-1 sm:flex-none text-xs font-bold px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/20 transition-all text-center"
+            href="/buy"
+            className="min-h-[44px] flex-1 sm:flex-none inline-flex items-center justify-center text-xs font-bold px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/20 transition-all text-center"
           >
             + Buy New Data Bundle
           </Link>
           <button
             onClick={handleLogout}
-            className="text-xs font-bold px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-600 hover:text-red-600 hover:bg-red-50 transition-colors"
+            className="min-h-[44px] text-xs font-bold px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-600 hover:text-red-600 hover:bg-red-50 transition-colors"
           >
             Sign Out
           </button>
@@ -150,7 +150,7 @@ export default function UserDashboardPage() {
       </div>
 
       {/* KPI Stats Overview */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 sm:gap-4">
         <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-sm space-y-1">
           <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
             Total Orders
@@ -180,20 +180,6 @@ export default function UserDashboardPage() {
           </div>
           <p className="text-[11px] text-slate-500 font-medium">Active on recipient phones</p>
         </div>
-
-        <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-sm space-y-1">
-          <div className="flex items-center justify-between text-slate-400">
-            <span className="text-[11px] font-bold uppercase tracking-wider">Cloud Backup</span>
-            <span className="text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full text-[10px] font-bold">
-              Firebase
-            </span>
-          </div>
-          <div className="text-2xl font-black text-slate-900 tracking-tight flex items-center gap-1.5">
-            <span>☁️</span>
-            <span className="text-lg">Synced</span>
-          </div>
-          <p className="text-[11px] text-slate-500 font-medium">Saved to your Firestore profile</p>
-        </div>
       </div>
 
       {/* Purchases History Card */}
@@ -215,7 +201,7 @@ export default function UserDashboardPage() {
               placeholder="Search reference or phone..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-3.5 pr-4 py-2 rounded-xl border border-slate-300 text-xs font-semibold focus:outline-none focus:border-blue-600 bg-slate-50/70"
+              className="w-full min-h-[44px] pl-3.5 pr-4 py-2 rounded-xl border border-slate-300 text-base sm:text-sm font-semibold focus:outline-none focus:border-blue-600 bg-slate-50/70"
             />
           </div>
         </div>
@@ -231,8 +217,8 @@ export default function UserDashboardPage() {
               You haven&apos;t bought any data bundles with this account yet. Purchase data directly anytime.
             </p>
             <Link
-              href="/"
-              className="inline-block text-xs font-bold px-4 py-2 bg-blue-600 text-white rounded-xl shadow-md hover:bg-blue-700 transition-colors"
+              href="/buy"
+              className="min-h-[44px] inline-flex items-center justify-center text-xs font-bold px-4 py-2 bg-blue-600 text-white rounded-xl shadow-md hover:bg-blue-700 transition-colors"
             >
               Buy First Bundle Now
             </Link>
@@ -251,119 +237,135 @@ export default function UserDashboardPage() {
                     <th className="px-4 py-3.5">Package</th>
                     <th className="px-4 py-3.5">Amount</th>
                     <th className="px-4 py-3.5">Status</th>
-                    <th className="px-4 py-3.5">Cloud</th>
                     <th className="px-4 py-3.5 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-                  {filteredOrders.map((o) => (
-                    <tr key={o.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="px-4 py-3.5 font-mono font-bold text-slate-900">{o.reference}</td>
-                      <td className="px-4 py-3.5 text-slate-500 whitespace-nowrap">
-                        {new Date(o.createdAt).toLocaleDateString()}
-                      </td>
-                      <td className="px-4 py-3.5 font-mono font-bold text-slate-900">
-                        {o.recipientPhone}
-                      </td>
-                      <td className="px-4 py-3.5">
-                        <span className={`inline-block font-extrabold text-[10px] px-2 py-0.5 rounded-md ${
-                          o.networkCode === "mtn"
-                            ? "bg-[#FFCC00]/20 text-amber-900"
-                            : o.networkCode === "telecel"
-                            ? "bg-red-50 text-red-700"
-                            : "bg-blue-50 text-blue-700"
-                        }`}>
-                          {o.network}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3.5 font-semibold text-slate-800">{o.bundle}</td>
-                      <td className="px-4 py-3.5 font-black text-blue-700 whitespace-nowrap">
-                        {o.amountFormatted}
-                      </td>
-                      <td className="px-4 py-3.5 whitespace-nowrap">
-                        <span className={`inline-block text-[10px] font-extrabold px-2.5 py-0.5 rounded-full uppercase ${
-                          o.status === "COMPLETED"
-                            ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
-                            : o.status === "FAILED"
-                            ? "bg-red-100 text-red-800 border border-red-200"
-                            : "bg-amber-100 text-amber-800 border border-amber-200"
-                        }`}>
-                          {o.status}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3.5 whitespace-nowrap">
-                        <span className="text-[10px] font-bold text-slate-500 flex items-center gap-1">
-                          <span>🔥</span> Firebase
-                        </span>
-                      </td>
-                      <td className="px-4 py-3.5 text-right whitespace-nowrap space-x-2">
-                        <Link
-                          href={`/order/${o.reference}`}
-                          className="text-xs font-bold text-blue-600 hover:underline"
-                        >
-                          Track
-                        </Link>
-                        <Link
-                          href="/"
-                          className="text-xs font-semibold px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition-colors"
-                        >
-                          Reorder
-                        </Link>
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredOrders.map((o) => {
+                    const isDelivered = o.status === "Delivered" || o.status === "COMPLETED";
+                    const isFailed = o.status === "Failed" || o.status === "FAILED";
+                    const isMtn =
+                      o.networkCode === "YELLO" ||
+                      o.networkCode === "mtn_xpress" ||
+                      o.networkCode === "mtn";
+                    const isTelecel =
+                      o.networkCode === "TELECEL" || o.networkCode === "telecel";
+
+                    return (
+                      <tr key={o.id} className="hover:bg-slate-50/70 transition-colors">
+                        <td className="px-4 py-3.5 font-mono font-bold text-slate-900">{o.reference}</td>
+                        <td className="px-4 py-3.5 text-slate-500 whitespace-nowrap">
+                          {new Date(o.createdAt).toLocaleDateString()}
+                        </td>
+                        <td className="px-4 py-3.5 font-mono font-bold text-slate-900">
+                          {o.recipientPhone}
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <span className={`inline-block font-extrabold text-[10px] px-2 py-0.5 rounded-md ${
+                            isMtn
+                              ? "bg-[#FFCC00]/20 text-amber-900"
+                              : isTelecel
+                              ? "bg-red-50 text-red-700"
+                              : "bg-blue-50 text-blue-700"
+                          }`}>
+                            {o.network}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3.5 font-semibold text-slate-800">{o.bundle}</td>
+                        <td className="px-4 py-3.5 font-black text-blue-700 whitespace-nowrap">
+                          {o.amountFormatted}
+                        </td>
+                        <td className="px-4 py-3.5 whitespace-nowrap">
+                          <span className={`inline-block text-[10px] font-extrabold px-2.5 py-0.5 rounded-full uppercase ${
+                            isDelivered
+                              ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
+                              : isFailed
+                              ? "bg-red-100 text-red-800 border border-red-200"
+                              : "bg-amber-100 text-amber-800 border border-amber-200"
+                          }`}>
+                            {o.status}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3.5 text-right whitespace-nowrap space-x-2">
+                          <Link
+                            href={`/order/${o.reference}`}
+                            className="inline-flex items-center min-h-[36px] text-xs font-bold text-blue-600 hover:underline"
+                          >
+                            Track
+                          </Link>
+                          <Link
+                            href={`/buy?network=${encodeURIComponent(o.networkCode)}&phone=${encodeURIComponent(o.recipientPhone)}`}
+                            className="inline-flex items-center min-h-[36px] text-xs font-semibold px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition-colors"
+                          >
+                            Reorder
+                          </Link>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
 
             {/* Mobile Cards */}
             <div className="md:hidden space-y-3">
-              {filteredOrders.map((o) => (
-                <div
-                  key={o.id}
-                  className="bg-slate-50 rounded-2xl p-4 border border-slate-200 space-y-2.5 text-xs"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono font-bold text-slate-900">{o.reference}</span>
-                    <span className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full uppercase ${
-                      o.status === "COMPLETED"
-                        ? "bg-emerald-100 text-emerald-800"
-                        : o.status === "FAILED"
-                        ? "bg-red-100 text-red-800"
-                        : "bg-amber-100 text-amber-800"
-                    }`}>
-                      {o.status}
-                    </span>
-                  </div>
+              {filteredOrders.map((o) => {
+                const isDelivered = o.status === "Delivered" || o.status === "COMPLETED";
+                const isFailed = o.status === "Failed" || o.status === "FAILED";
 
-                  <div className="flex justify-between text-slate-600">
-                    <span>Package:</span>
-                    <span className="font-bold text-slate-900">{o.bundle} ({o.network})</span>
-                  </div>
-                  <div className="flex justify-between text-slate-600">
-                    <span>Recipient:</span>
-                    <span className="font-mono font-bold text-slate-900">{o.recipientPhone}</span>
-                  </div>
-                  <div className="flex justify-between text-slate-600">
-                    <span>Amount:</span>
-                    <span className="font-black text-blue-700 text-sm">{o.amountFormatted}</span>
-                  </div>
+                return (
+                  <div
+                    key={o.id}
+                    className="bg-slate-50 rounded-2xl p-4 border border-slate-200 space-y-2.5 text-xs"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono font-bold text-slate-900">{o.reference}</span>
+                      <span className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full uppercase ${
+                        isDelivered
+                          ? "bg-emerald-100 text-emerald-800"
+                          : isFailed
+                          ? "bg-red-100 text-red-800"
+                          : "bg-amber-100 text-amber-800"
+                      }`}>
+                        {o.status}
+                      </span>
+                    </div>
 
-                  <div className="border-t border-slate-200 pt-2 flex items-center justify-between">
-                    <span className="text-[10px] text-slate-400">
-                      {new Date(o.createdAt).toLocaleDateString()} • ☁️ Firebase
-                    </span>
-                    <div className="space-x-2">
-                      <Link
-                        href={`/order/${o.reference}`}
-                        className="text-xs font-bold text-blue-600 hover:underline"
-                      >
-                        Track Delivery →
-                      </Link>
+                    <div className="flex justify-between text-slate-600">
+                      <span>Package:</span>
+                      <span className="font-bold text-slate-900">{o.bundle} ({o.network})</span>
+                    </div>
+                    <div className="flex justify-between text-slate-600">
+                      <span>Recipient:</span>
+                      <span className="font-mono font-bold text-slate-900">{o.recipientPhone}</span>
+                    </div>
+                    <div className="flex justify-between text-slate-600">
+                      <span>Amount:</span>
+                      <span className="font-black text-blue-700 text-sm">{o.amountFormatted}</span>
+                    </div>
+
+                    <div className="border-t border-slate-200 pt-2 flex items-center justify-between gap-2">
+                      <span className="text-[10px] text-slate-400">
+                        {new Date(o.createdAt).toLocaleDateString()}
+                      </span>
+                      <div className="flex items-center gap-3">
+                        <Link
+                          href={`/buy?network=${encodeURIComponent(o.networkCode)}&phone=${encodeURIComponent(o.recipientPhone)}`}
+                          className="min-h-[44px] inline-flex items-center text-xs font-semibold px-3 py-1 bg-white border border-slate-200 text-slate-700 rounded-lg"
+                        >
+                          Reorder
+                        </Link>
+                        <Link
+                          href={`/order/${o.reference}`}
+                          className="min-h-[44px] inline-flex items-center text-xs font-bold text-blue-600 hover:underline"
+                        >
+                          Track Delivery →
+                        </Link>
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </>
         )}

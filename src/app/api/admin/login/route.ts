@@ -5,12 +5,15 @@ export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   try {
-    const { username, password } = await req.json();
+    const { email, password } = await req.json();
 
-    const expectedUser = process.env.ADMIN_USERNAME ?? "admin";
+    const submittedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+    const expectedEmail = (process.env.ADMIN_EMAIL ?? "admin@mashahub.com")
+      .trim()
+      .toLowerCase();
     const expectedPass = process.env.ADMIN_PASSWORD ?? "admin123";
 
-    if (username !== expectedUser || password !== expectedPass) {
+    if (!submittedEmail || submittedEmail !== expectedEmail || password !== expectedPass) {
       return NextResponse.json(
         { success: false, error: "Invalid admin credentials" },
         { status: 401 }

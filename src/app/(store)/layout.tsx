@@ -45,8 +45,10 @@ export default async function StoreLayout({
           {/* Customer Navigation with Account Actions */}
           <nav className="flex items-center gap-2 sm:gap-3">
             <Link
-              href="/"
-              className="text-xs font-bold px-3 py-2 rounded-xl text-slate-600 hover:text-blue-600 hover:bg-slate-100 transition-colors hidden sm:inline-block"
+              href={session ? "/buy" : "/"}
+              className={`min-h-[44px] items-center text-xs font-bold px-3 py-2 rounded-xl text-slate-600 hover:text-blue-600 hover:bg-slate-100 transition-colors ${
+                session ? "inline-flex" : "hidden sm:inline-flex"
+              }`}
             >
               Buy Bundles
             </Link>
@@ -55,7 +57,7 @@ export default async function StoreLayout({
               <div className="flex items-center gap-2">
                 <Link
                   href="/dashboard"
-                  className="text-xs font-bold px-3.5 py-2 rounded-xl bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 transition-colors flex items-center gap-1.5"
+                  className="min-h-[44px] text-xs font-bold px-3.5 py-2 rounded-xl bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 transition-colors flex items-center gap-1.5"
                 >
                   <span className="w-2 h-2 rounded-full bg-blue-600" />
                   <span>My Dashboard</span>
@@ -65,13 +67,13 @@ export default async function StoreLayout({
               <div className="flex items-center gap-1.5 sm:gap-2.5">
                 <Link
                   href="/login"
-                  className="text-xs font-bold px-3 py-2 rounded-xl text-slate-700 hover:text-blue-600 hover:bg-slate-100 transition-colors"
+                  className="min-h-[44px] inline-flex items-center text-xs font-bold px-3 py-2 rounded-xl text-slate-700 hover:text-blue-600 hover:bg-slate-100 transition-colors"
                 >
                   Sign In
                 </Link>
                 <Link
                   href="/signup"
-                  className="text-xs font-bold px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/20 transition-all"
+                  className="min-h-[44px] inline-flex items-center text-xs font-bold px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/20 transition-all"
                 >
                   Create Account
                 </Link>
@@ -94,7 +96,7 @@ export default async function StoreLayout({
             <div className="flex items-center gap-2 font-medium">
               <span>© {new Date().getFullYear()} {brandName} Ghana.</span>
               <span>•</span>
-              <span>Direct Telco Topups & Firebase Cloud Backup</span>
+              <span>Direct Telco Topups</span>
             </div>
             <div className="flex items-center gap-4 font-semibold text-slate-600">
               <span className="flex items-center gap-1">🟡 MTN MoMo</span>
@@ -102,9 +104,11 @@ export default async function StoreLayout({
               <span className="flex items-center gap-1">🔵 AT Money</span>
             </div>
           </div>
-          <p className="text-[11px] text-slate-400 text-center sm:text-left leading-relaxed">
-            Purchase data bundles directly as a guest or sign up to save order history, track live deliveries, and sync purchases with Firebase.
-          </p>
+          {!session && (
+            <p className="text-[11px] text-slate-400 text-center sm:text-left leading-relaxed">
+              Purchase data bundles directly as a guest or sign up to save order history and track live deliveries.
+            </p>
+          )}
         </div>
       </footer>
     </div>
