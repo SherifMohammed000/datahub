@@ -3,6 +3,7 @@ import { isAdmin } from "@/lib/admin-auth";
 import { getAdminOrders, flagStuckOrders } from "@/lib/firestore";
 import {
   fulfillOrder,
+  markCustomerManuallyRefunded,
   refundCustomerViaGateway,
   refundProviderViaClient,
 } from "@/lib/order-service";
@@ -42,6 +43,7 @@ export async function GET(req: NextRequest) {
         providerReference: o.providerReference,
         paymentGateway: o.paymentGateway,
         gatewayReference: o.gatewayReference,
+        paidAt: o.paidAt,
         dataProvider: o.dataProvider,
         customerRefundStatus: o.customerRefundStatus,
         customerRefundReference: o.customerRefundReference,
@@ -82,6 +84,17 @@ export async function POST(req: NextRequest) {
 
     if (action === "refund_customer") {
       const res = await refundCustomerViaGateway(ref, reason ? String(reason) : undefined);
+      return NextResponse.json(
+        { success: res.ok, status: res.status, message: res.message },
+        { status: res.ok ? 200 : 400 }
+      );
+    }
+
+    if (action === "mark_customer_refunded") {
+      const res = await markCustomerManuallyRefunded(
+        ref,
+        reason ? String(reason) : undefined
+      );
       return NextResponse.json(
         { success: res.ok, status: res.status, message: res.message },
         { status: res.ok ? 200 : 400 }

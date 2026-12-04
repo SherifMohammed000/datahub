@@ -59,6 +59,23 @@ export interface DataProvider {
     isPortedNumber?: boolean,
     orderRef?: string
   ): Promise<VerifyNumberResult>;
-  submitBeneficiary?(numbers: string[]): Promise<ProviderResult>;
-  refundOrder?(reference: string): Promise<ProviderResult>;
+  submitBeneficiary?(
+    numbers: string[],
+    orderRef?: string
+  ): Promise<
+    ProviderResult & {
+      submittedNumbers?: string[];
+      invalidNumbers?: string[];
+    }
+  >;
+  refundOrder?(
+    identifier:
+      | string
+      | { reference?: string | null; orderNumber?: string | number | null },
+    orderRef?: string
+  ): Promise<
+    ProviderResult & {
+      refundedAmountGhs?: number | null;
+    }
+  >;
 }

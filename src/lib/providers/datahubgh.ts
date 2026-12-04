@@ -51,6 +51,37 @@ interface DatahubPurchaseResponse {
   };
 }
 
+interface DatahubBeneficiariesResponse {
+  success?: boolean;
+  error?: string;
+  message?: string;
+  data?: {
+    submitted?: number;
+    tracked?: number;
+    numbers?: string[];
+    invalid?: string[];
+    batches?: number;
+    maxPerRequest?: number;
+  };
+}
+
+interface DatahubRefundResponse {
+  success?: boolean;
+  error?: string;
+  message?: string;
+  data?: {
+    orderNumber?: number | string;
+    reference?: string;
+    status?: string;
+    network?: string;
+    recipient?: string;
+    dataAmount?: string;
+    amountPaid?: number;
+    refundedAmount?: number;
+    newBalance?: number;
+  };
+}
+
 interface MappedHttpError {
   category: ProviderErrorCategory;
   friendlyMessage: string;
@@ -64,7 +95,7 @@ interface MappedHttpError {
 function mapHttpError(
   status: number,
   rawMsg: string,
-  context: "verify" | "purchase"
+  context: "verify" | "purchase" | "beneficiaries" | "refund"
 ): MappedHttpError {
   switch (status) {
     case 400:
@@ -338,18 +369,181 @@ export const datahubGhProvider: DataProvider = {
   },
 
   /**
-   * TODO: MTN beneficiary approval step (/beneficiaries).
-   * Request/response format pending live confirmation — NEVER send a guessed request.
+   * POST /beneficiaries — Submit MTN numbers for beneficiary list approval (max 30 per request).
    */
-  async submitBeneficiary(_numbers: string[]): Promise<ProviderResult> {
-    return {
-      success: false,
-      notConfigured: true,
-      status: "FAILED",
-      errorCategory: "NOT_CONFIGURED",
-      message: "Beneficiary submission is not configured (pending request/response format confirmation).",
-      friendlyMessage: "MTN beneficiary registration is currently handled manually.",
-    };
+  async submitBeneficiary(numbers: string[], orderRef?: string) {
+    const { baseUrl, apiKey, timeoutMs } = getConfig();
+    const cleaned = Array.from(
+      new Set(
+        numbers
+          .map((n) => cleanPhone(n))
+          .filter((n) => n.length === 10 && n.startsWith("0"))
+      )
+    );
+    const maskedApiKey = maskSecret(apiKey);
+    const maskedSummary =
+      cleaned.length > 0 ? maskPhone(cleaned[0]) : "none";
+    const started = Date.now();
+
+    if (!apiKey) {
+      return {
+        success: false,
+        status: "FAILED" as const,
+        errorCategory: "AUTH" as const,
+        message: "DATAHUBGH_API_KEY is not configured.",
+        friendlyMessage: "MTN beneficiary service is temporarily unavailable.",
+      };
+    }
+
+    if (cleaned.length === 0) {
+      return {
+        success: false,
+        status: "FAILED" as const,
+        errorCategory: "BAD_REQUEST" as const,
+        message: "Provide at least one valid 10-digit Ghana phone number.",
+        friendlyMessage: "Please enter a valid 10-digit Ghana mobile number.",
+      };
+    }
+
+    if (cleaned.length > 30) {
+      return {
+        success: false,
+        status: "FAILED" as const,
+        errorCategory: "BAD_REQUEST" as const,
+        message: `Maximum 30 numbers allowed per request (got ${cleaned.length}).`,
+        friendlyMessage: "Maximum 30 numbers allowed per batch.",
+      };
+    }
+
+    const rl = await consumeProviderRateLimit("/beneficiaries");
+    if (!rl.allowed) {
+      return {
+        success: false,
+        status: "FAILED" as const,
+        httpStatus: 429,
+        errorCategory: "RATE_LIMIT" as const,
+        message: rl.reason ?? "Local /beneficiaries rate limit reached",
+        friendlyMessage: "Beneficiary service is busy. Please try again in a minute.",
+      };
+    }
+
+    try {
+      const res = await fetchWithTimeout(
+        `${baseUrl}/beneficiaries`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "X-API-Key": apiKey,
+          },
+          body: JSON.stringify({ numbers: cleaned }),
+        },
+        timeoutMs
+      );
+
+      const data = (await res.json().catch(() => ({}))) as DatahubBeneficiariesResponse;
+      const durationMs = Date.now() - started;
+
+      if (res.ok && data.success) {
+        const submittedNumbers = Array.isArray(data.data?.numbers)
+          ? data.data.numbers
+          : cleaned;
+        const invalidNumbers = Array.isArray(data.data?.invalid)
+          ? data.data.invalid
+          : [];
+
+        await recordProviderCallLog({
+          orderReference: orderRef ?? null,
+          endpoint: "/beneficiaries",
+          networkKey: "YELLO",
+          maskedPhone: `${maskedSummary} (x${cleaned.length})`,
+          maskedApiKey,
+          httpStatus: res.status,
+          success: true,
+          providerStatus: `SUBMITTED:${data.data?.submitted ?? submittedNumbers.length}`,
+          friendlyMessage: data.message || "Submitted numbers for beneficiary approval",
+          internalError: null,
+          durationMs,
+        });
+
+        return {
+          success: true,
+          status: "COMPLETED" as const,
+          httpStatus: res.status,
+          submittedNumbers,
+          invalidNumbers,
+          message:
+            data.message ||
+            `Submitted ${data.data?.submitted ?? submittedNumbers.length} number(s) for approval`,
+          friendlyMessage:
+            "Submitted number(s) for MTN beneficiary approval. Please try again shortly.",
+        };
+      }
+
+      const rawError = data.message || data.error || `HTTP ${res.status}`;
+      const mapped = mapHttpError(res.status, rawError, "beneficiaries");
+
+      if (mapped.category === "AUTH") {
+        await updateProviderState({
+          alertMessage: mapped.internalMessage,
+          alertAt: new Date().toISOString(),
+          alertHttpStatus: res.status,
+        }).catch(() => {});
+      }
+
+      await recordProviderCallLog({
+        orderReference: orderRef ?? null,
+        endpoint: "/beneficiaries",
+        networkKey: "YELLO",
+        maskedPhone: `${maskedSummary} (x${cleaned.length})`,
+        maskedApiKey,
+        httpStatus: res.status,
+        success: false,
+        providerStatus: "ERROR",
+        friendlyMessage: mapped.friendlyMessage,
+        internalError: mapped.internalMessage,
+        durationMs,
+      });
+
+      return {
+        success: false,
+        status: "FAILED" as const,
+        httpStatus: res.status,
+        errorCategory: mapped.category,
+        message: mapped.internalMessage,
+        friendlyMessage: mapped.friendlyMessage,
+      };
+    } catch (err) {
+      const isTimeout = err instanceof Error && err.name === "AbortError";
+      const internalMsg = isTimeout
+        ? `Request timed out after ${timeoutMs}ms`
+        : err instanceof Error
+        ? err.message
+        : String(err);
+
+      await recordProviderCallLog({
+        orderReference: orderRef ?? null,
+        endpoint: "/beneficiaries",
+        networkKey: "YELLO",
+        maskedPhone: `${maskedSummary} (x${cleaned.length})`,
+        maskedApiKey,
+        httpStatus: 0,
+        success: false,
+        providerStatus: isTimeout ? "TIMEOUT" : "NETWORK_ERROR",
+        friendlyMessage: "Unable to submit beneficiary number right now.",
+        internalError: internalMsg,
+        durationMs: Date.now() - started,
+      });
+
+      return {
+        success: false,
+        status: "FAILED" as const,
+        errorCategory: (isTimeout ? "TIMEOUT" : "NETWORK") as ProviderErrorCategory,
+        message: internalMsg,
+        friendlyMessage: "Unable to submit beneficiary number right now.",
+      };
+    }
   },
 
   /**
@@ -532,17 +726,198 @@ export const datahubGhProvider: DataProvider = {
   },
 
   /**
-   * TODO: Provider refund (/refund).
-   * Request/response format pending live confirmation — NEVER send a guessed request.
+   * POST /refund — Self-refund an eligible wallet order (PROCESSING/WAITING, not dispatched to provider).
    */
-  async refundOrder(_reference: string): Promise<ProviderResult> {
-    return {
-      success: false,
-      notConfigured: true,
-      status: "FAILED",
-      errorCategory: "NOT_CONFIGURED",
-      message: "Provider refund is not configured (pending /refund request/response format confirmation).",
-      friendlyMessage: "Provider wallet refund is not configured yet.",
-    };
+  async refundOrder(
+    identifier:
+      | string
+      | { reference?: string | null; orderNumber?: string | number | null },
+    orderRef?: string
+  ) {
+    const { baseUrl, apiKey, timeoutMs } = getConfig();
+    const maskedApiKey = maskSecret(apiKey);
+    const started = Date.now();
+
+    if (!apiKey) {
+      return {
+        success: false,
+        status: "FAILED" as const,
+        errorCategory: "AUTH" as const,
+        message: "DATAHUBGH_API_KEY is not configured.",
+        friendlyMessage: "Provider refund service is temporarily unavailable.",
+      };
+    }
+
+    const refValue =
+      typeof identifier === "string"
+        ? identifier.trim()
+        : (identifier.reference ?? "").trim();
+    const rawOrderNum =
+      typeof identifier === "string" ? null : identifier.orderNumber ?? null;
+    const parsedOrderNum =
+      rawOrderNum !== null && rawOrderNum !== "" && /^\d+$/.test(String(rawOrderNum).trim())
+        ? Number(String(rawOrderNum).trim())
+        : null;
+
+    const payload: Record<string, string | number> = {};
+    if (refValue) {
+      payload.reference = refValue;
+    } else if (parsedOrderNum !== null) {
+      payload.orderNumber = parsedOrderNum;
+    } else {
+      return {
+        success: false,
+        status: "FAILED" as const,
+        errorCategory: "BAD_REQUEST" as const,
+        message: "Either provider reference or numeric orderNumber is required for refund.",
+        friendlyMessage: "Missing provider reference or order number for refund.",
+      };
+    }
+
+    const rl = await consumeProviderRateLimit("/refund");
+    if (!rl.allowed) {
+      return {
+        success: false,
+        status: "FAILED" as const,
+        httpStatus: 429,
+        errorCategory: "RATE_LIMIT" as const,
+        message: rl.reason ?? "Local /refund rate limit exceeded",
+        friendlyMessage: "Too many refund requests. Please slow down.",
+      };
+    }
+
+    try {
+      const res = await fetchWithTimeout(
+        `${baseUrl}/refund`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "X-API-Key": apiKey,
+          },
+          body: JSON.stringify(payload),
+        },
+        timeoutMs
+      );
+
+      const data = (await res.json().catch(() => ({}))) as DatahubRefundResponse;
+      const durationMs = Date.now() - started;
+
+      if (res.ok && data.success) {
+        const newBalance =
+          typeof data.data?.newBalance === "number" ? data.data.newBalance : null;
+        if (newBalance !== null) {
+          await updateProviderState({
+            walletBalanceGhs: newBalance,
+            lastBalanceUpdateAt: new Date().toISOString(),
+          }).catch(() => {});
+        }
+
+        const refundedAmount =
+          typeof data.data?.refundedAmount === "number"
+            ? data.data.refundedAmount
+            : typeof data.data?.amountPaid === "number"
+            ? data.data.amountPaid
+            : null;
+        const orderNumber =
+          data.data?.orderNumber !== undefined && data.data?.orderNumber !== null
+            ? String(data.data.orderNumber)
+            : parsedOrderNum !== null
+            ? String(parsedOrderNum)
+            : null;
+
+        await recordProviderCallLog({
+          orderReference: orderRef ?? null,
+          endpoint: "/refund",
+          networkKey: null,
+          maskedPhone: data.data?.recipient ? maskPhone(data.data.recipient) : null,
+          maskedApiKey,
+          httpStatus: res.status,
+          success: true,
+          providerStatus: data.data?.status ?? "REFUNDED",
+          friendlyMessage: data.message || "Refund credited to DataHubGH wallet",
+          internalError: null,
+          durationMs,
+        });
+
+        return {
+          success: true,
+          status: "COMPLETED" as const,
+          httpStatus: res.status,
+          reference: data.data?.reference ?? (refValue || undefined),
+          orderNumber,
+          refundedAmountGhs: refundedAmount,
+          walletBalanceGhs: newBalance,
+          message:
+            data.message ||
+            `Refunded${refundedAmount !== null ? ` GH₵ ${refundedAmount.toFixed(2)}` : ""} to provider wallet`,
+          friendlyMessage: "Provider wallet refund completed.",
+        };
+      }
+
+      const rawError = data.message || data.error || `HTTP ${res.status}`;
+      const mapped = mapHttpError(res.status, rawError, "refund");
+
+      if (mapped.category === "AUTH") {
+        await updateProviderState({
+          alertMessage: mapped.internalMessage,
+          alertAt: new Date().toISOString(),
+          alertHttpStatus: res.status,
+        }).catch(() => {});
+      }
+
+      await recordProviderCallLog({
+        orderReference: orderRef ?? null,
+        endpoint: "/refund",
+        networkKey: null,
+        maskedPhone: null,
+        maskedApiKey,
+        httpStatus: res.status,
+        success: false,
+        providerStatus: "ERROR",
+        friendlyMessage: mapped.friendlyMessage,
+        internalError: mapped.internalMessage,
+        durationMs,
+      });
+
+      return {
+        success: false,
+        status: "FAILED" as const,
+        httpStatus: res.status,
+        errorCategory: mapped.category,
+        message: mapped.internalMessage,
+        friendlyMessage: mapped.friendlyMessage,
+      };
+    } catch (err) {
+      const isTimeout = err instanceof Error && err.name === "AbortError";
+      const internalMsg = isTimeout
+        ? `Request timed out after ${timeoutMs}ms`
+        : err instanceof Error
+        ? err.message
+        : String(err);
+
+      await recordProviderCallLog({
+        orderReference: orderRef ?? null,
+        endpoint: "/refund",
+        networkKey: null,
+        maskedPhone: null,
+        maskedApiKey,
+        httpStatus: 0,
+        success: false,
+        providerStatus: isTimeout ? "TIMEOUT" : "NETWORK_ERROR",
+        friendlyMessage: "Network error contacting provider refund endpoint.",
+        internalError: internalMsg,
+        durationMs: Date.now() - started,
+      });
+
+      return {
+        success: false,
+        status: "FAILED" as const,
+        errorCategory: (isTimeout ? "TIMEOUT" : "NETWORK") as ProviderErrorCategory,
+        message: internalMsg,
+        friendlyMessage: "Unable to process provider refund right now.",
+      };
+    }
   },
 };

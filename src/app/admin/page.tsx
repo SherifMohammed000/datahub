@@ -23,6 +23,7 @@ interface AdminOrder {
   providerReference?: string | null;
   paymentGateway: string;
   gatewayReference?: string | null;
+  paidAt?: string | null;
   dataProvider: string;
   customerRefundStatus?: string;
   customerRefundReference?: string | null;
@@ -128,6 +129,8 @@ export default function AdminDashboardPage() {
   // Provider tools state
   const [providerData, setProviderData] = useState<ProviderToolsData | null>(null);
   const [loadingProvider, setLoadingProvider] = useState(false);
+  const [beneficiaryInput, setBeneficiaryInput] = useState("");
+  const [submittingBeneficiaries, setSubmittingBeneficiaries] = useState(false);
 
   const fetchOrders = useCallback(async () => {
     setLoadingOrders(true);
@@ -230,7 +233,7 @@ export default function AdminDashboardPage() {
 
   const runOrderAction = async (
     orderId: string,
-    action: "retry" | "refund_customer" | "refund_provider"
+    action: "retry" | "refund_customer" | "mark_customer_refunded" | "refund_provider"
   ) => {
     setActionBusyId(`${orderId}:${action}`);
     setActionFeedback("");
@@ -241,10 +244,50 @@ export default function AdminDashboardPage() {
         body: JSON.stringify({ orderId, action }),
       });
       const data = await res.json();
-      setActionFeedback(data.message || (res.ok ? "Action completed" : "Action failed"));
-      await Promise.all([fetchOrders(), activeTab === "provider" ? fetchProviderTools() : Promise.resolve()]);
+      setActionFeedback(
+        data.message || data.error || (res.ok ? "Action completed" : "Action failed")
+      );
+      await Promise.all([
+        fetchOrders(),
+        activeTab === "provider" ? fetchProviderTools() : Promise.resolve(),
+      ]);
     } finally {
       setActionBusyId(null);
+    }
+  };
+
+  const handleSubmitBeneficiaries = async (customNumbers?: string[]) => {
+    const payload = customNumbers ?? beneficiaryInput;
+    if (
+      (Array.isArray(payload) && payload.length === 0) ||
+      (typeof payload === "string" && !payload.trim())
+    ) {
+      setActionFeedback("Enter at least one 10-digit MTN phone number.");
+      return;
+    }
+
+    setSubmittingBeneficiaries(true);
+    setActionFeedback("");
+    try {
+      const res = await fetch("/api/admin/provider", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ numbers: payload }),
+      });
+      const data = await res.json();
+      setActionFeedback(
+        data.message || data.error || (res.ok ? "Beneficiaries submitted." : "Submission failed.")
+      );
+      if (res.ok && !customNumbers) {
+        setBeneficiaryInput("");
+      }
+      if (activeTab === "provider") {
+        await fetchProviderTools();
+      }
+    } catch {
+      setActionFeedback("Failed to submit beneficiaries. Please try again.");
+    } finally {
+      setSubmittingBeneficiaries(false);
     }
   };
 
@@ -571,24 +614,46 @@ export default function AdminDashboardPage() {
                                 Retry
                               </button>
                             )}
-                            {o.status !== "DELIVERED" && o.customerRefundStatus !== "REFUNDED" && (
-                              <button
-                                type="button"
-                                onClick={() => runOrderAction(o.reference, "refund_customer")}
-                                disabled={actionBusyId === `${o.reference}:refund_customer`}
-                                className="min-h-[36px] px-2.5 py-1 bg-red-600 hover:bg-red-700 text-white font-bold rounded-lg disabled:opacity-50"
-                              >
-                                Customer Refund
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              disabled
-                              title="Provider refund endpoint format not configured yet"
-                              className="min-h-[36px] px-2.5 py-1 bg-slate-100 text-slate-400 font-semibold rounded-lg cursor-not-allowed"
-                            >
-                              Prov Refund (Not configured)
-                            </button>
+                            {Boolean(o.paidAt) &&
+                              o.status !== "DELIVERED" &&
+                              o.customerRefundStatus !== "REFUNDED" && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => runOrderAction(o.reference, "refund_customer")}
+                                    disabled={actionBusyId === `${o.reference}:refund_customer`}
+                                    className="min-h-[36px] px-2.5 py-1 bg-red-600 hover:bg-red-700 text-white font-bold rounded-lg disabled:opacity-50"
+                                  >
+                                    Customer Refund
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      runOrderAction(o.reference, "mark_customer_refunded")
+                                    }
+                                    disabled={
+                                      actionBusyId === `${o.reference}:mark_customer_refunded`
+                                    }
+                                    title="Mark order as refunded after manual Mobile Money transfer"
+                                    className="min-h-[36px] px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold rounded-lg disabled:opacity-50"
+                                  >
+                                    Mark Refunded
+                                  </button>
+                                </>
+                              )}
+                            {o.status !== "DELIVERED" &&
+                              o.providerRefundStatus !== "REFUNDED" &&
+                              Boolean(o.providerReference || o.providerOrderNumber) && (
+                                <button
+                                  type="button"
+                                  onClick={() => runOrderAction(o.reference, "refund_provider")}
+                                  disabled={actionBusyId === `${o.reference}:refund_provider`}
+                                  title="Request wallet refund from DataHubGH (POST /refund)"
+                                  className="min-h-[36px] px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg disabled:opacity-50"
+                                >
+                                  Prov Refund
+                                </button>
+                              )}
                             <button
                               type="button"
                               onClick={() => setSelectedOrderLogs(o)}
@@ -673,22 +738,42 @@ export default function AdminDashboardPage() {
                           Retry
                         </button>
                       )}
-                      {o.status !== "DELIVERED" && o.customerRefundStatus !== "REFUNDED" && (
-                        <button
-                          type="button"
-                          onClick={() => runOrderAction(o.reference, "refund_customer")}
-                          className="min-h-[44px] flex-1 px-3 py-2 bg-red-600 text-white rounded-xl text-xs font-bold"
-                        >
-                          Customer Refund
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled
-                        className="min-h-[44px] px-3 py-2 bg-slate-100 text-slate-400 rounded-xl text-xs font-semibold cursor-not-allowed"
-                      >
-                        Prov Refund (Not configured)
-                      </button>
+                      {Boolean(o.paidAt) &&
+                        o.status !== "DELIVERED" &&
+                        o.customerRefundStatus !== "REFUNDED" && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => runOrderAction(o.reference, "refund_customer")}
+                              disabled={actionBusyId === `${o.reference}:refund_customer`}
+                              className="min-h-[44px] flex-1 px-3 py-2 bg-red-600 text-white rounded-xl text-xs font-bold disabled:opacity-50"
+                            >
+                              Customer Refund
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                runOrderAction(o.reference, "mark_customer_refunded")
+                              }
+                              disabled={actionBusyId === `${o.reference}:mark_customer_refunded`}
+                              className="min-h-[44px] flex-1 px-3 py-2 bg-rose-50 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold disabled:opacity-50"
+                            >
+                              Mark Refunded
+                            </button>
+                          </>
+                        )}
+                      {o.status !== "DELIVERED" &&
+                        o.providerRefundStatus !== "REFUNDED" &&
+                        Boolean(o.providerReference || o.providerOrderNumber) && (
+                          <button
+                            type="button"
+                            onClick={() => runOrderAction(o.reference, "refund_provider")}
+                            disabled={actionBusyId === `${o.reference}:refund_provider`}
+                            className="min-h-[44px] flex-1 px-3 py-2 bg-indigo-600 text-white rounded-xl text-xs font-bold disabled:opacity-50"
+                          >
+                            Prov Refund
+                          </button>
+                        )}
                       <button
                         type="button"
                         onClick={() => setSelectedOrderLogs(o)}
@@ -1091,12 +1176,57 @@ export default function AdminDashboardPage() {
                   )}
                   <div className="flex justify-between py-1 border-b border-slate-100">
                     <span className="text-slate-500">/beneficiaries</span>
-                    <span className="font-bold text-amber-700">Not configured (pending docs)</span>
+                    {providerData.capabilities.beneficiaryEndpointConfigured ? (
+                      <span className="font-bold text-emerald-700">Active (POST /beneficiaries)</span>
+                    ) : (
+                      <span className="font-bold text-amber-700">Not supported</span>
+                    )}
                   </div>
                   <div className="flex justify-between py-1">
                     <span className="text-slate-500">/refund (provider)</span>
-                    <span className="font-bold text-amber-700">Not configured (pending docs)</span>
+                    {providerData.capabilities.providerRefundConfigured ? (
+                      <span className="font-bold text-emerald-700">Active (POST /refund)</span>
+                    ) : (
+                      <span className="font-bold text-amber-700">Not supported</span>
+                    )}
                   </div>
+                </div>
+              </div>
+
+              {/* MTN Beneficiary Approval */}
+              <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-sm space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-black text-slate-900 uppercase tracking-wider">
+                      MTN Beneficiary Approval
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Submit up to 30 Ghana MTN numbers (comma or newline separated) to DataHubGH for approval.
+                    </p>
+                  </div>
+                  <span className="text-[11px] font-bold text-slate-400 shrink-0">
+                    Limit: 20 req/min • Max 30 numbers
+                  </span>
+                </div>
+                <textarea
+                  value={beneficiaryInput}
+                  onChange={(e) => setBeneficiaryInput(e.target.value)}
+                  rows={3}
+                  placeholder="0241234567, 0551234569&#10;0501234567"
+                  className="w-full px-4 py-3 text-base sm:text-sm rounded-2xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-blue-500 font-mono"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-[11px] text-slate-400">
+                    Unverified MTN numbers during checkout are also auto-submitted here.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleSubmitBeneficiaries()}
+                    disabled={submittingBeneficiaries || !providerData.capabilities.beneficiaryEndpointConfigured}
+                    className="min-h-[44px] px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold rounded-xl transition-colors disabled:opacity-50"
+                  >
+                    {submittingBeneficiaries ? "Submitting..." : "Submit Beneficiaries"}
+                  </button>
                 </div>
               </div>
 
@@ -1178,26 +1308,56 @@ export default function AdminDashboardPage() {
                           <button
                             type="button"
                             onClick={() => runOrderAction(o.reference, "retry")}
-                            className="min-h-[44px] px-3.5 py-2 bg-amber-500 text-white rounded-xl font-bold"
+                            disabled={actionBusyId === `${o.reference}:retry`}
+                            className="min-h-[44px] px-3.5 py-2 bg-amber-500 text-white rounded-xl font-bold disabled:opacity-50"
                           >
                             Retry
                           </button>
-                          {o.customerRefundStatus !== "REFUNDED" && (
+                          {(o.networkCode === "YELLO" || o.networkCode === "mtn_xpress") && (
                             <button
                               type="button"
-                              onClick={() => runOrderAction(o.reference, "refund_customer")}
-                              className="min-h-[44px] px-3.5 py-2 bg-red-600 text-white rounded-xl font-bold"
+                              onClick={() => handleSubmitBeneficiaries([o.recipientPhone])}
+                              disabled={submittingBeneficiaries}
+                              className="min-h-[44px] px-3.5 py-2 bg-blue-600 text-white rounded-xl font-bold disabled:opacity-50"
                             >
-                              Customer Refund
+                              Submit Beneficiary
                             </button>
                           )}
-                          <button
-                            type="button"
-                            disabled
-                            className="min-h-[44px] px-3.5 py-2 bg-slate-200 text-slate-500 rounded-xl font-semibold cursor-not-allowed"
-                          >
-                            Provider Refund (Not configured)
-                          </button>
+                          {Boolean(o.paidAt) && o.customerRefundStatus !== "REFUNDED" && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => runOrderAction(o.reference, "refund_customer")}
+                                disabled={actionBusyId === `${o.reference}:refund_customer`}
+                                className="min-h-[44px] px-3.5 py-2 bg-red-600 text-white rounded-xl font-bold disabled:opacity-50"
+                              >
+                                Customer Refund
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  runOrderAction(o.reference, "mark_customer_refunded")
+                                }
+                                disabled={
+                                  actionBusyId === `${o.reference}:mark_customer_refunded`
+                                }
+                                className="min-h-[44px] px-3.5 py-2 bg-rose-50 text-rose-700 border border-rose-200 rounded-xl font-bold disabled:opacity-50"
+                              >
+                                Mark Refunded
+                              </button>
+                            </>
+                          )}
+                          {o.providerRefundStatus !== "REFUNDED" &&
+                            Boolean(o.providerReference || o.providerOrderNumber) && (
+                              <button
+                                type="button"
+                                onClick={() => runOrderAction(o.reference, "refund_provider")}
+                                disabled={actionBusyId === `${o.reference}:refund_provider`}
+                                className="min-h-[44px] px-3.5 py-2 bg-indigo-600 text-white rounded-xl font-bold disabled:opacity-50"
+                              >
+                                Provider Refund
+                              </button>
+                            )}
                         </div>
                       </div>
                     ))}

@@ -58,9 +58,25 @@ export async function createOrder(params: CreateOrderParams) {
       orderRef
     );
 
-    // TODO: MTN beneficiary approval step (/beneficiaries) pending docs confirmation.
-    // Do NOT call /beneficiaries until request/response format is confirmed.
     if (!verifyRes.success || !verifyRes.verified) {
+      if (
+        verifyRes.errorCategory === "UNVERIFIED_RECIPIENT" &&
+        provider.submitBeneficiary
+      ) {
+        const subRes = await provider.submitBeneficiary(
+          [validRecipient.clean],
+          orderRef
+        );
+        if (subRes.success) {
+          return {
+            ok: false,
+            error:
+              "This MTN number is not yet approved on our beneficiary list. We have automatically submitted it for approval — please try again shortly. No payment was taken.",
+            beneficiarySubmitted: true,
+          };
+        }
+      }
+
       return {
         ok: false,
         error: verifyRes.friendlyMessage,
@@ -314,7 +330,46 @@ export async function refundCustomerViaGateway(
 }
 
 /**
- * Attempt provider-side wallet refund (currently blocked/placeholder until /refund format is confirmed).
+ * Record a manual customer refund (for example, direct MoMo transfer when Paystack MoMo API refund is unsupported).
+ */
+export async function markCustomerManuallyRefunded(
+  orderRef: string,
+  note = "Refunded manually by administrator"
+): Promise<{ ok: boolean; status: string; message: string }> {
+  const order = await getOrderByReference(orderRef);
+  if (!order) return { ok: false, status: "FAILED", message: "Order not found" };
+
+  if (!order.paidAt) {
+    return {
+      ok: false,
+      status: "FAILED",
+      message: "Order has no confirmed payment to mark refunded.",
+    };
+  }
+
+  if (order.customerRefundStatus === "REFUNDED") {
+    return { ok: true, status: "REFUNDED", message: "Customer already marked refunded" };
+  }
+
+  await updateOrderRecord(
+    order.reference,
+    {
+      customerRefundStatus: "REFUNDED",
+      customerRefundReference: order.customerRefundReference ?? `MANUAL-${order.reference}`,
+      needsAdminAttention: false,
+      customerMessage: "Your payment has been refunded.",
+    },
+    {
+      event: "CUSTOMER_REFUND_MANUAL",
+      details: note,
+    }
+  );
+
+  return { ok: true, status: "REFUNDED", message: "Customer refund marked as completed." };
+}
+
+/**
+ * Self-refund an eligible PROCESSING/WAITING wallet order via DataHubGH /refund.
  */
 export async function refundProviderViaClient(
   orderRef: string
@@ -322,13 +377,29 @@ export async function refundProviderViaClient(
   const order = await getOrderByReference(orderRef);
   if (!order) return { ok: false, message: "Order not found" };
 
+  if (order.providerRefundStatus === "REFUNDED") {
+    return { ok: true, message: "Provider wallet already refunded for this order." };
+  }
+
   const provider = getProvider(order.dataProvider);
   if (!provider.refundOrder) {
     return { ok: false, notConfigured: true, message: "Provider refund not supported." };
   }
 
-  const ref = order.providerReference || order.providerOrderNumber || order.reference;
-  const res = await provider.refundOrder(ref);
+  if (!order.providerReference && !order.providerOrderNumber) {
+    return {
+      ok: false,
+      message: "Order has no provider reference or order number (may not have reached DataHubGH).",
+    };
+  }
+
+  const res = await provider.refundOrder(
+    {
+      reference: order.providerReference,
+      orderNumber: order.providerOrderNumber,
+    },
+    order.reference
+  );
 
   if (res.notConfigured) {
     return { ok: false, notConfigured: true, message: res.message };
@@ -338,6 +409,7 @@ export async function refundProviderViaClient(
     order.reference,
     {
       providerRefundStatus: res.success ? "REFUNDED" : "FAILED",
+      ...(res.success ? { providerStatus: "REFUNDED" } : {}),
     },
     {
       event: res.success ? "PROVIDER_REFUND_SUCCESS" : "PROVIDER_REFUND_FAILED",
