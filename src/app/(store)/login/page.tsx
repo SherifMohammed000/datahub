@@ -23,7 +23,7 @@ export default function LoginPage() {
 
       const data = await res.json();
       if (res.ok && data.success) {
-        window.location.assign("/dashboard");
+        window.location.assign(data.redirectTo || "/dashboard");
       } else {
         setError(data.error || "Invalid email or password.");
       }

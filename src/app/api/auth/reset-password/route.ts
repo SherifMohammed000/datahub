@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { findUserByEmail, updateUserPasswordHash } from "@/lib/firestore";
+import { findUserByEmail, saveAdminCredentials, updateUserPasswordHash } from "@/lib/firestore";
 import { hashPassword } from "@/lib/user-auth";
-import { verifyAndConsumeResetOtp } from "@/lib/password-reset";
+import { getActiveAdminAuthConfig, verifyAndConsumeResetOtp } from "@/lib/password-reset";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +17,41 @@ export async function POST(req: NextRequest) {
         { success: false, error: "Email, reset code, and new password are required." },
         { status: 400 }
       );
+    }
+
+    const adminConfig = await getActiveAdminAuthConfig();
+    if (cleanEmail === adminConfig.email) {
+      if (nextPass.length < 8) {
+        return NextResponse.json(
+          { success: false, error: "New admin password must be at least 8 characters long." },
+          { status: 400 }
+        );
+      }
+
+      const verifiedAdmin = await verifyAndConsumeResetOtp({
+        scope: "admin",
+        targetId: "admin",
+        email: adminConfig.email,
+        code: cleanCode,
+      });
+
+      if (!verifiedAdmin.ok) {
+        return NextResponse.json(
+          { success: false, error: verifiedAdmin.error },
+          { status: verifiedAdmin.status }
+        );
+      }
+
+      await saveAdminCredentials({
+        email: adminConfig.email,
+        passwordHash: hashPassword(nextPass),
+        recoveryPhone: adminConfig.recoveryPhone,
+      });
+
+      return NextResponse.json({
+        success: true,
+        message: "Admin password reset successful. You can now sign in with your new password.",
+      });
     }
 
     if (nextPass.length < 6) {

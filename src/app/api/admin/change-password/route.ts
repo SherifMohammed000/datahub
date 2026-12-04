@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAdmin } from "@/lib/admin-auth";
-import { hashPassword, verifyPassword } from "@/lib/user-auth";
+import { hashPassword } from "@/lib/user-auth";
 import { saveAdminCredentials } from "@/lib/firestore";
-import { getActiveAdminAuthConfig } from "@/lib/password-reset";
+import { getActiveAdminAuthConfig, verifyAdminCredentials } from "@/lib/password-reset";
 import { validateGhanaPhone } from "@/lib/phone";
 
 export const dynamic = "force-dynamic";
@@ -59,11 +59,9 @@ export async function POST(req: NextRequest) {
     }
 
     const config = await getActiveAdminAuthConfig();
-    const currentValid = config.storedPasswordHash
-      ? verifyPassword(cur, config.storedPasswordHash)
-      : cur === config.envPass;
+    const check = await verifyAdminCredentials(config.email, cur);
 
-    if (!currentValid) {
+    if (!check.ok) {
       return NextResponse.json(
         { success: false, error: "Current admin password is incorrect." },
         { status: 401 }

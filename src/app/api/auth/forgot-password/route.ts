@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { findUserByEmail } from "@/lib/firestore";
-import { issueSmsResetOtp } from "@/lib/password-reset";
+import { getActiveAdminAuthConfig, issueSmsResetOtp } from "@/lib/password-reset";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +14,29 @@ export async function POST(req: NextRequest) {
         { success: false, error: "Please enter a valid email address." },
         { status: 400 }
       );
+    }
+
+    const adminConfig = await getActiveAdminAuthConfig();
+    if (cleanEmail === adminConfig.email) {
+      const issuedAdmin = await issueSmsResetOtp({
+        scope: "admin",
+        targetId: "admin",
+        email: adminConfig.email,
+        phone: adminConfig.recoveryPhone,
+      });
+
+      if (!issuedAdmin.ok) {
+        return NextResponse.json(
+          { success: false, error: issuedAdmin.error },
+          { status: issuedAdmin.status }
+        );
+      }
+
+      return NextResponse.json({
+        success: true,
+        maskedPhone: issuedAdmin.maskedPhone,
+        message: `A 6-digit verification code was sent via SMS to ${issuedAdmin.maskedPhone}.`,
+      });
     }
 
     const user = await findUserByEmail(cleanEmail);

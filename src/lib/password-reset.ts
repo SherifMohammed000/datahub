@@ -1,5 +1,6 @@
 import { createHmac, randomInt, timingSafeEqual } from "crypto";
 import { maskPhone, validateGhanaPhone } from "./phone";
+import { verifyPassword } from "./user-auth";
 import { sendMnotifySms, isMnotifyConfigured } from "./notifications/mnotify";
 import {
   deletePasswordResetToken,
@@ -40,13 +41,49 @@ export async function getActiveAdminAuthConfig() {
   ).toLowerCase();
   const envPass = cleanEnvValue(process.env.ADMIN_PASSWORD, "admin123");
   const envRecoveryPhone = cleanEnvValue(process.env.ADMIN_RECOVERY_PHONE, "");
-  const stored = await getAdminCredentials();
+  let stored = null;
+  try {
+    stored = await getAdminCredentials();
+  } catch (err) {
+    console.warn("[admin-auth] getAdminCredentials failed, using env fallback", err);
+  }
 
   return {
     email: stored?.email ? stored.email.trim().toLowerCase() : envEmail,
     storedPasswordHash: stored?.passwordHash ?? null,
     envPass,
     recoveryPhone: stored?.recoveryPhone ?? (envRecoveryPhone || null),
+  };
+}
+
+/**
+ * Verify submitted email/password against active admin credentials (Firestore override or env).
+ */
+export async function verifyAdminCredentials(
+  email: unknown,
+  password: unknown
+): Promise<{
+  ok: boolean;
+  emailMatches: boolean;
+  passwordMatches: boolean;
+  submittedEmail: string;
+  config: Awaited<ReturnType<typeof getActiveAdminAuthConfig>>;
+}> {
+  const submittedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+  const submittedPass = typeof password === "string" ? password : "";
+  const config = await getActiveAdminAuthConfig();
+
+  const emailMatches = Boolean(submittedEmail) && submittedEmail === config.email;
+  const passwordMatches = config.storedPasswordHash
+    ? verifyPassword(submittedPass, config.storedPasswordHash)
+    : submittedPass === config.envPass;
+
+  return {
+    ok: emailMatches && passwordMatches,
+    emailMatches,
+    passwordMatches,
+    submittedEmail,
+    config,
   };
 }
 

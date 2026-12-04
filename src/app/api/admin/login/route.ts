@@ -1,31 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import { setAdminSession } from "@/lib/admin-auth";
-import { verifyPassword } from "@/lib/user-auth";
-import { getActiveAdminAuthConfig } from "@/lib/password-reset";
+import { verifyAdminCredentials } from "@/lib/password-reset";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   try {
     const { email, password } = await req.json();
+    const result = await verifyAdminCredentials(email, password);
 
-    const submittedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
-    const submittedPass = typeof password === "string" ? password : "";
-
-    const config = await getActiveAdminAuthConfig();
-    const emailMatches = Boolean(submittedEmail) && submittedEmail === config.email;
-    const passwordMatches = config.storedPasswordHash
-      ? verifyPassword(submittedPass, config.storedPasswordHash)
-      : submittedPass === config.envPass;
-
-    if (!emailMatches || !passwordMatches) {
+    if (!result.ok) {
       console.warn("[api/admin/login] rejected", {
-        emailMatches,
-        passwordMatches,
-        hasStoredCredentials: Boolean(config.storedPasswordHash),
-        submittedEmailLen: submittedEmail.length,
-        expectedEmailLen: config.email.length,
-        submittedPassLen: submittedPass.length,
+        emailMatches: result.emailMatches,
+        passwordMatches: result.passwordMatches,
+        hasStoredCredentials: Boolean(result.config.storedPasswordHash),
+        submittedEmailLen: result.submittedEmail.length,
+        expectedEmailLen: result.config.email.length,
       });
       return NextResponse.json(
         { success: false, error: "Invalid admin credentials" },
