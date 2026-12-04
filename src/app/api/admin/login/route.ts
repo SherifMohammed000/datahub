@@ -1,19 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { setAdminSession } from "@/lib/admin-auth";
+import { verifyPassword } from "@/lib/user-auth";
+import { getActiveAdminAuthConfig } from "@/lib/password-reset";
 
 export const dynamic = "force-dynamic";
-
-function cleanEnvValue(raw: string | undefined, fallback: string): string {
-  const trimmed = (raw ?? "").trim();
-  if (!trimmed) return fallback;
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    return trimmed.slice(1, -1).trim();
-  }
-  return trimmed;
-}
 
 export async function POST(req: NextRequest) {
   try {
@@ -21,23 +11,21 @@ export async function POST(req: NextRequest) {
 
     const submittedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
     const submittedPass = typeof password === "string" ? password : "";
-    const expectedEmail = cleanEnvValue(
-      process.env.ADMIN_EMAIL,
-      "admin@mashahub.com"
-    ).toLowerCase();
-    const expectedPass = cleanEnvValue(process.env.ADMIN_PASSWORD, "admin123");
 
-    const emailMatches = Boolean(submittedEmail) && submittedEmail === expectedEmail;
-    const passwordMatches = submittedPass === expectedPass;
+    const config = await getActiveAdminAuthConfig();
+    const emailMatches = Boolean(submittedEmail) && submittedEmail === config.email;
+    const passwordMatches = config.storedPasswordHash
+      ? verifyPassword(submittedPass, config.storedPasswordHash)
+      : submittedPass === config.envPass;
 
     if (!emailMatches || !passwordMatches) {
       console.warn("[api/admin/login] rejected", {
         emailMatches,
         passwordMatches,
+        hasStoredCredentials: Boolean(config.storedPasswordHash),
         submittedEmailLen: submittedEmail.length,
-        expectedEmailLen: expectedEmail.length,
+        expectedEmailLen: config.email.length,
         submittedPassLen: submittedPass.length,
-        expectedPassLen: expectedPass.length,
       });
       return NextResponse.json(
         { success: false, error: "Invalid admin credentials" },
@@ -45,11 +33,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Issue secure session cookie
     await setAdminSession();
 
     return NextResponse.json({ success: true, message: "Logged in successfully" });
-  } catch (err) {
+  } catch {
     return NextResponse.json(
       { success: false, error: "Server error during authentication" },
       { status: 500 }

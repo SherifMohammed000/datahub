@@ -29,6 +29,24 @@ export interface UserRecord {
   updatedAt: string;
 }
 
+export interface AdminCredentialsRecord {
+  email: string;
+  passwordHash: string;
+  recoveryPhone?: string | null;
+  updatedAt: string;
+}
+
+export interface PasswordResetTokenRecord {
+  id: string;
+  scope: "customer" | "admin";
+  targetId: string;
+  email: string;
+  codeHash: string;
+  attempts: number;
+  expiresAt: string;
+  createdAt: string;
+}
+
 export interface OrderLogEntry {
   event: string;
   details: string;
@@ -465,6 +483,79 @@ export async function createUserRecord(input: {
 
   await db.collection("users").doc(id).set(user);
   return user;
+}
+
+export async function updateUserPasswordHash(
+  userId: string,
+  passwordHash: string
+): Promise<boolean> {
+  const db = getFirestoreDb();
+  const docRef = db.collection("users").doc(userId);
+  const snap = await docRef.get();
+  if (!snap.exists) return false;
+  await docRef.set(
+    {
+      passwordHash,
+      updatedAt: new Date().toISOString(),
+    },
+    { merge: true }
+  );
+  return true;
+}
+
+// ── Admin Credentials & Password Reset Tokens ────────────
+
+export async function getAdminCredentials(): Promise<AdminCredentialsRecord | null> {
+  const db = getFirestoreDb();
+  const snap = await db.collection("admin_config").doc("credentials").get();
+  if (!snap.exists) return null;
+  return snap.data() as AdminCredentialsRecord;
+}
+
+export async function saveAdminCredentials(
+  record: Omit<AdminCredentialsRecord, "updatedAt">
+): Promise<AdminCredentialsRecord> {
+  const db = getFirestoreDb();
+  const next: AdminCredentialsRecord = {
+    email: record.email.trim().toLowerCase(),
+    passwordHash: record.passwordHash,
+    recoveryPhone: record.recoveryPhone ?? null,
+    updatedAt: new Date().toISOString(),
+  };
+  await db.collection("admin_config").doc("credentials").set(next, { merge: true });
+  return next;
+}
+
+export async function getPasswordResetToken(
+  tokenId: string
+): Promise<PasswordResetTokenRecord | null> {
+  const db = getFirestoreDb();
+  const snap = await db.collection("password_reset_tokens").doc(tokenId).get();
+  if (!snap.exists) return null;
+  return snap.data() as PasswordResetTokenRecord;
+}
+
+export async function savePasswordResetToken(
+  token: PasswordResetTokenRecord
+): Promise<void> {
+  const db = getFirestoreDb();
+  await db.collection("password_reset_tokens").doc(token.id).set(token);
+}
+
+export async function incrementPasswordResetAttempts(tokenId: string): Promise<void> {
+  const db = getFirestoreDb();
+  const docRef = db.collection("password_reset_tokens").doc(tokenId);
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(docRef);
+    if (!snap.exists) return;
+    const current = snap.data() as PasswordResetTokenRecord;
+    tx.set(docRef, { attempts: (current.attempts ?? 0) + 1 }, { merge: true });
+  });
+}
+
+export async function deletePasswordResetToken(tokenId: string): Promise<void> {
+  const db = getFirestoreDb();
+  await db.collection("password_reset_tokens").doc(tokenId).delete();
 }
 
 // ── Orders ────────────────────────────────────────────────

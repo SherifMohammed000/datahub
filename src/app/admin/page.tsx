@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import ChangePasswordModal from "@/components/ChangePasswordModal";
 
 interface AdminOrder {
   id: string;
@@ -105,6 +106,7 @@ export default function AdminDashboardPage() {
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string>("");
   const [selectedOrderLogs, setSelectedOrderLogs] = useState<AdminOrder | null>(null);
+  const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
 
   // Bundles state
   const [bundles, setBundles] = useState<AdminBundle[]>([]);
@@ -351,13 +353,22 @@ export default function AdminDashboardPage() {
           ))}
         </div>
 
-        <button
-          type="button"
-          onClick={handleLogout}
-          className="min-h-[44px] text-xs font-bold px-4 py-2 rounded-2xl bg-red-50 text-red-600 hover:bg-red-100 border border-red-200 transition-colors"
-        >
-          Sign Out
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setIsChangePasswordOpen(true)}
+            className="min-h-[44px] text-xs font-bold px-4 py-2 rounded-2xl bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-200 transition-colors"
+          >
+            Change Password
+          </button>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="min-h-[44px] text-xs font-bold px-4 py-2 rounded-2xl bg-red-50 text-red-600 hover:bg-red-100 border border-red-200 transition-colors"
+          >
+            Sign Out
+          </button>
+        </div>
       </div>
 
       {actionFeedback && (
@@ -1332,6 +1343,15 @@ export default function AdminDashboardPage() {
           </div>
         </div>
       )}
+
+      <ChangePasswordModal
+        isOpen={isChangePasswordOpen}
+        onClose={() => setIsChangePasswordOpen(false)}
+        title="Change Admin Password"
+        endpoint="/api/admin/change-password"
+        minPasswordLength={8}
+        includeRecoveryPhone
+      />
     </div>
   );
 }

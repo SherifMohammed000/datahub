@@ -85,9 +85,17 @@ export default function AdminLoginPage() {
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
-                Master Password
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  Master Password
+                </label>
+                <Link
+                  href="/admin/forgot-password"
+                  className="text-xs font-bold text-blue-600 hover:underline py-1"
+                >
+                  Forgot password?
+                </Link>
+              </div>
               <div className="relative">
                 <input
                   type={showPassword ? "text" : "password"}

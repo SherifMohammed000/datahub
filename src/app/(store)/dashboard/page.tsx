@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import ChangePasswordModal from "@/components/ChangePasswordModal";
 
 interface UserProfile {
   id: string;
@@ -37,6 +38,7 @@ export default function UserDashboardPage() {
   const [orders, setOrders] = useState<UserOrder[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
+  const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -133,13 +135,20 @@ export default function UserDashboardPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <Link
             href="/buy"
             className="min-h-[44px] flex-1 sm:flex-none inline-flex items-center justify-center text-xs font-bold px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-md shadow-blue-500/20 transition-all text-center"
           >
             + Buy New Data Bundle
           </Link>
+          <button
+            type="button"
+            onClick={() => setIsChangePasswordOpen(true)}
+            className="min-h-[44px] text-xs font-bold px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 transition-colors"
+          >
+            Change Password
+          </button>
           <button
             onClick={handleLogout}
             className="min-h-[44px] text-xs font-bold px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-600 hover:text-red-600 hover:bg-red-50 transition-colors"
@@ -371,6 +380,13 @@ export default function UserDashboardPage() {
         )}
       </div>
 
+      <ChangePasswordModal
+        isOpen={isChangePasswordOpen}
+        onClose={() => setIsChangePasswordOpen(false)}
+        title="Change Account Password"
+        endpoint="/api/auth/change-password"
+        minPasswordLength={6}
+      />
     </div>
   );
 }

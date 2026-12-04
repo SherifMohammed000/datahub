@@ -18,6 +18,12 @@ service cloud.firestore {
     match /provider_rate_limits/{document=**} {
       allow read, write: if false;
     }
+    match /admin_config/{document=**} {
+      allow read, write: if false;
+    }
+    match /password_reset_tokens/{document=**} {
+      allow read, write: if false;
+    }
 
     // Public catalog is served through /api/networks and /api/bundles (no costPrice exposed).
     match /networks/{document=**} {
