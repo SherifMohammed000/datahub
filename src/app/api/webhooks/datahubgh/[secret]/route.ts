@@ -5,6 +5,7 @@ import {
   updateOrderRecord,
   type OrderRecord,
 } from "@/lib/firestore";
+import { sendOrderDeliverySms } from "@/lib/notifications/mnotify";
 
 export const dynamic = "force-dynamic";
 
@@ -110,6 +111,12 @@ async function processWebhookUpdate(
         details: `DataHubGH confirmed delivery (orderNumber=${orderNumber ?? "N/A"}, ref=${providerRef ?? "N/A"})`,
       }
     );
+
+    try {
+      await sendOrderDeliverySms(order);
+    } catch (err) {
+      console.error("[datahubgh webhook delivery sms error]", err);
+    }
     return;
   }
 
@@ -185,8 +192,8 @@ export async function POST(
       return NextResponse.json({ ok: true, status: "ignored" }, { status: 200 });
     }
 
-    // Fire secondary update cleanly; reply 200 fast
-    void processWebhookUpdate(order, remoteStatus, event, orderNumber, providerRef).catch((err) => {
+    // Complete DB update & delivery SMS before returning so Vercel serverless does not freeze background work
+    await processWebhookUpdate(order, remoteStatus, event, orderNumber, providerRef).catch((err) => {
       console.error("[datahubgh webhook async update error]", err);
     });
 

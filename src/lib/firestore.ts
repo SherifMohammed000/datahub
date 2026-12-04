@@ -75,6 +75,8 @@ export interface OrderRecord {
   failureReason: string | null;
   firebaseSynced: boolean;
   firebaseId: string;
+  purchaseSmsSentAt?: string | null;
+  deliverySmsSentAt?: string | null;
   logs: OrderLogEntry[];
   createdAt: string;
   updatedAt: string;
@@ -585,6 +587,33 @@ export async function claimOrderForDelivery(
 
     tx.set(docRef, updated, { merge: true });
     return { claimed: true, order: updated };
+  });
+}
+
+/**
+ * Atomic idempotency claim for customer SMS notifications (purchase or delivery)
+ * so concurrent webhooks / callbacks never send duplicate SMS alerts.
+ */
+export async function claimOrderSmsNotification(
+  reference: string,
+  stage: "purchase" | "delivery"
+): Promise<boolean> {
+  const db = getFirestoreDb();
+  const docRef = db.collection("orders").doc(reference);
+  const field = stage === "purchase" ? "purchaseSmsSentAt" : "deliverySmsSentAt";
+
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(docRef);
+    if (!snap.exists) return false;
+
+    const current = snap.data() as OrderRecord;
+    if (current[field]) {
+      return false;
+    }
+
+    const now = new Date().toISOString();
+    tx.set(docRef, { [field]: now, updatedAt: now }, { merge: true });
+    return true;
   });
 }
 

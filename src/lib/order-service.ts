@@ -10,6 +10,10 @@ import {
   claimOrderForDelivery,
   type OrderRecord,
 } from "./firestore";
+import {
+  sendOrderPurchaseSms,
+  sendOrderDeliverySms,
+} from "./notifications/mnotify";
 
 export interface CreateOrderParams {
   bundleId: string | number;
@@ -202,6 +206,13 @@ export async function processPaymentSuccess(orderRef: string, gatewayRef?: strin
     }
   );
 
+  // Best-effort purchase confirmation SMS (never blocks fulfillment)
+  try {
+    await sendOrderPurchaseSms(order);
+  } catch (err) {
+    console.error("[mnotify purchase sms error]", err);
+  }
+
   await fulfillOrder(order.reference, false);
 }
 
@@ -376,6 +387,11 @@ export async function fulfillOrder(orderRef: string, allowRetryFromFailed = fals
         details: `Provider ${order.dataProvider} delivered (Ref: ${result.reference})`,
       }
     );
+    try {
+      await sendOrderDeliverySms(order);
+    } catch (err) {
+      console.error("[mnotify delivery sms error]", err);
+    }
     return { ok: true, status: "DELIVERED" };
   }
 
