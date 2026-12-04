@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import PasswordInput from "@/components/PasswordInput";
 
 export default function SignUpPage() {
   const [name, setName] = useState("");
@@ -70,7 +71,7 @@ export default function SignUpPage() {
                 placeholder="Kwame Mensah"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-2xl border border-slate-300 text-sm font-semibold focus:outline-none focus:border-blue-600 bg-slate-50/50"
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl border border-slate-300 text-base sm:text-sm font-semibold focus:outline-none focus:border-blue-600 bg-slate-50/50"
               />
             </div>
 
@@ -84,7 +85,7 @@ export default function SignUpPage() {
                 placeholder="kwame@example.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-2xl border border-slate-300 text-sm font-semibold focus:outline-none focus:border-blue-600 bg-slate-50/50"
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl border border-slate-300 text-base sm:text-sm font-semibold focus:outline-none focus:border-blue-600 bg-slate-50/50"
               />
             </div>
 
@@ -97,7 +98,7 @@ export default function SignUpPage() {
                 placeholder="024 412 3456"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-2xl border border-slate-300 text-sm font-semibold focus:outline-none focus:border-blue-600 bg-slate-50/50"
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl border border-slate-300 text-base sm:text-sm font-semibold focus:outline-none focus:border-blue-600 bg-slate-50/50"
               />
             </div>
 
@@ -105,14 +106,13 @@ export default function SignUpPage() {
               <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
                 Password
               </label>
-              <input
-                type="password"
+              <PasswordInput
                 required
                 minLength={6}
+                autoComplete="new-password"
                 placeholder="••••••••"
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-2xl border border-slate-300 text-sm font-semibold focus:outline-none focus:border-blue-600 bg-slate-50/50"
+                onChange={setPassword}
               />
             </div>
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import PasswordInput from "./PasswordInput";
 
 interface ChangePasswordModalProps {
   isOpen: boolean;
@@ -131,14 +132,11 @@ export default function ChangePasswordModal({
             <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
               Current Password
             </label>
-            <input
-              type="password"
+            <PasswordInput
               required
               autoComplete="current-password"
               value={currentPassword}
-              onChange={(e) => setCurrentPassword(e.target.value)}
-              placeholder="••••••••"
-              className="w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl border border-slate-300 text-base sm:text-sm font-semibold focus:outline-none focus:border-blue-600 bg-slate-50/50"
+              onChange={setCurrentPassword}
             />
           </div>
 
@@ -146,15 +144,12 @@ export default function ChangePasswordModal({
             <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
               New Password
             </label>
-            <input
-              type="password"
+            <PasswordInput
               required
               minLength={minPasswordLength}
               autoComplete="new-password"
               value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="••••••••"
-              className="w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl border border-slate-300 text-base sm:text-sm font-semibold focus:outline-none focus:border-blue-600 bg-slate-50/50"
+              onChange={setNewPassword}
             />
           </div>
 
@@ -162,15 +157,12 @@ export default function ChangePasswordModal({
             <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
               Confirm New Password
             </label>
-            <input
-              type="password"
+            <PasswordInput
               required
               minLength={minPasswordLength}
               autoComplete="new-password"
               value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="••••••••"
-              className="w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl border border-slate-300 text-base sm:text-sm font-semibold focus:outline-none focus:border-blue-600 bg-slate-50/50"
+              onChange={setConfirmPassword}
             />
           </div>
 

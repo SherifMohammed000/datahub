@@ -135,7 +135,7 @@ export default function AdminDashboardPage() {
       const url = filterStatus ? `/api/admin/orders?status=${filterStatus}` : "/api/admin/orders";
       const res = await fetch(url);
       if (res.status === 401) {
-        router.push("/admin/login");
+        router.push("/login");
         return;
       }
       const data = await res.json();
@@ -152,7 +152,7 @@ export default function AdminDashboardPage() {
     try {
       const res = await fetch("/api/admin/bundles");
       if (res.status === 401) {
-        router.push("/admin/login");
+        router.push("/login");
         return;
       }
       const data = await res.json();
@@ -172,7 +172,7 @@ export default function AdminDashboardPage() {
     try {
       const res = await fetch("/api/admin/provider");
       if (res.status === 401) {
-        router.push("/admin/login");
+        router.push("/login");
         return;
       }
       const data = await res.json();
@@ -322,7 +322,7 @@ export default function AdminDashboardPage() {
 
   const handleLogout = async () => {
     await fetch("/api/admin/logout", { method: "POST" });
-    router.push("/admin/login");
+    window.location.assign("/login");
   };
 
   const formMargin =
