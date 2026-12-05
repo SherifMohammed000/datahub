@@ -1,14 +1,15 @@
 import { NextResponse } from "next/server";
 import { getUserSession } from "@/lib/user-auth";
 import { getOrdersByUserId, type OrderStatus } from "@/lib/firestore";
+import { reconcilePreviousOrders } from "@/lib/order-service";
 import { priceLabel, volumeLabel } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
-function toCustomerStatus(status: OrderStatus): "Processing" | "Delivered" | "Failed" {
+function toCustomerStatus(status: OrderStatus): "Pending" | "Delivered" | "Failed" {
   if (status === "DELIVERED") return "Delivered";
   if (status === "FAILED" || status === "CANCELLED") return "Failed";
-  return "Processing";
+  return "Pending";
 }
 
 export async function GET() {
@@ -18,7 +19,14 @@ export async function GET() {
   }
 
   try {
-    const orders = await getOrdersByUserId(session.id);
+    let orders = await getOrdersByUserId(session.id);
+    const hasUnresolved = orders.some(
+      (o) => o.status !== "DELIVERED" && o.status !== "CANCELLED"
+    );
+    if (hasUnresolved) {
+      await reconcilePreviousOrders(orders);
+      orders = await getOrdersByUserId(session.id);
+    }
 
     return NextResponse.json({
       success: true,
@@ -34,6 +42,11 @@ export async function GET() {
         amountGhs: o.amountGhs,
         amountFormatted: priceLabel(o.amountGhs),
         status: toCustomerStatus(o.status),
+        paidAt: o.paidAt,
+        supportReported: Boolean(o.supportReported),
+        supportReportedAt: o.supportReportedAt ?? null,
+        supportMessage: o.supportMessage ?? null,
+        supportResolvedAt: o.supportResolvedAt ?? null,
         customerRefundStatus: o.customerRefundStatus,
         firebaseSynced: o.firebaseSynced,
         firebaseId: o.firebaseId,

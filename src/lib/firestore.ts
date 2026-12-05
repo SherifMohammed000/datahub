@@ -96,6 +96,10 @@ export interface OrderRecord {
   firebaseId: string;
   purchaseSmsSentAt?: string | null;
   deliverySmsSentAt?: string | null;
+  supportReported?: boolean;
+  supportReportedAt?: string | null;
+  supportMessage?: string | null;
+  supportResolvedAt?: string | null;
   logs: OrderLogEntry[];
   createdAt: string;
   updatedAt: string;
@@ -844,6 +848,12 @@ export async function getAdminOrders(statusFilter?: string | null): Promise<Orde
   const snap = await db.collection("orders").orderBy("createdAt", "desc").limit(150).get();
 
   const all = snap.docs.map((doc) => doc.data() as OrderRecord);
+  if (statusFilter === "PENDING") {
+    return all.filter((o) => ["DELIVERING", "PAID", "QUEUED"].includes(o.status));
+  }
+  if (statusFilter === "SUPPORT") {
+    return all.filter((o) => Boolean(o.supportReported) && !o.supportResolvedAt);
+  }
   if (statusFilter) {
     return all.filter((o) => o.status === statusFilter);
   }
@@ -873,17 +883,17 @@ export async function flagStuckOrders(thresholdMinutes = 30): Promise<number> {
     const o = doc.data() as OrderRecord;
     if (o.isStuck) continue;
     const refTime = Date.parse(o.dispatchedAt || o.paidAt || o.createdAt);
-    if (Number.isFinite(refTime) && refTime < cutoff) {
+    if (Number.isFinite(refTime) && refTime < cutoff && Boolean(o.providerOrderNumber || o.providerReference)) {
       await updateOrderRecord(
         o.reference,
         {
           isStuck: true,
           needsAdminAttention: true,
-          flagReason: `Stuck in ${o.providerStatus || "PROCESSING"} for > ${thresholdMinutes} minutes`,
+          flagReason: `Pending with provider for > ${thresholdMinutes} minutes`,
         },
         {
           event: "ORDER_FLAGGED_STUCK",
-          details: `Order stayed in ${o.providerStatus || o.status} past ${thresholdMinutes}m threshold; requires manual check.`,
+          details: `Order stayed pending on provider past ${thresholdMinutes}m threshold.`,
         }
       );
       flagged++;

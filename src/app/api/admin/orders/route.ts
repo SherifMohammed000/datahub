@@ -2,12 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { isAdmin } from "@/lib/admin-auth";
 import { getAdminOrders, flagStuckOrders } from "@/lib/firestore";
 import {
-  fulfillOrder,
-  markCustomerManuallyRefunded,
-  markOrderDeliveredByAdmin,
-  refundCustomerViaGateway,
-  refundProviderViaClient,
+  reconcilePreviousOrders,
   resendOrderSmsByAdmin,
+  resolveOrderSupportReport,
 } from "@/lib/order-service";
 
 export const dynamic = "force-dynamic";
@@ -22,6 +19,7 @@ export async function GET(req: NextRequest) {
   const status = searchParams.get("status");
 
   try {
+    await reconcilePreviousOrders();
     await flagStuckOrders(30);
     const orders = await getAdminOrders(status);
 
@@ -56,6 +54,10 @@ export async function GET(req: NextRequest) {
         failureReason: o.failureReason,
         purchaseSmsSentAt: o.purchaseSmsSentAt ?? null,
         deliverySmsSentAt: o.deliverySmsSentAt ?? null,
+        supportReported: Boolean(o.supportReported),
+        supportReportedAt: o.supportReportedAt ?? null,
+        supportMessage: o.supportMessage ?? null,
+        supportResolvedAt: o.supportResolvedAt ?? null,
         logs: (o.logs ?? []).slice(0, 20),
         createdAt: o.createdAt,
       })),
@@ -69,12 +71,8 @@ export async function GET(req: NextRequest) {
 /**
  * POST /api/admin/orders
  * Supported actions:
- * - "retry": Retry delivery for FAILED / QUEUED order (idempotency locked)
- * - "mark_delivered": Mark paid order DELIVERED & send delivery SMS if not yet sent
+ * - "resolve_support": Mark customer's non-delivery support report as resolved
  * - "resend_purchase_sms" / "resend_delivery_sms": Send or resend customer SMS via mNotify
- * - "refund_customer": Refund customer through payment gateway
- * - "mark_customer_refunded": Mark manual customer refund completed
- * - "refund_provider": Provider wallet self-refund via DataHubGH /refund
  */
 export async function POST(req: NextRequest) {
   const authenticated = await isAdmin();
@@ -83,17 +81,20 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const { orderId, action = "retry", reason } = await req.json();
+    const { orderId, action, reason } = await req.json();
     if (!orderId) {
       return NextResponse.json({ success: false, error: "orderId is required" }, { status: 400 });
     }
 
     const ref = String(orderId);
 
-    if (action === "mark_delivered") {
-      const res = await markOrderDeliveredByAdmin(ref, reason ? String(reason) : undefined);
+    if (action === "resolve_support") {
+      const res = await resolveOrderSupportReport(
+        ref,
+        reason ? String(reason) : undefined
+      );
       return NextResponse.json(
-        { success: res.ok, status: res.status, message: res.message },
+        { success: res.ok, message: res.message },
         { status: res.ok ? 200 : 400 }
       );
     }
@@ -107,40 +108,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (action === "refund_customer") {
-      const res = await refundCustomerViaGateway(ref, reason ? String(reason) : undefined);
-      return NextResponse.json(
-        { success: res.ok, status: res.status, message: res.message },
-        { status: res.ok ? 200 : 400 }
-      );
-    }
-
-    if (action === "mark_customer_refunded") {
-      const res = await markCustomerManuallyRefunded(
-        ref,
-        reason ? String(reason) : undefined
-      );
-      return NextResponse.json(
-        { success: res.ok, status: res.status, message: res.message },
-        { status: res.ok ? 200 : 400 }
-      );
-    }
-
-    if (action === "refund_provider") {
-      const res = await refundProviderViaClient(ref);
-      return NextResponse.json(
-        { success: res.ok, notConfigured: res.notConfigured, message: res.message },
-        { status: res.ok ? 200 : 400 }
-      );
-    }
-
-    // Default: Retry delivery
-    const res = await fulfillOrder(ref, true);
-    return NextResponse.json({
-      success: !res.skipped,
-      status: res.status,
-      message: res.skipped ? res.message : "Fulfillment retry dispatched",
-    });
+    return NextResponse.json(
+      { success: false, error: "Unsupported order action" },
+      { status: 400 }
+    );
   } catch (err) {
     console.error("[api/admin/orders action]", err);
     return NextResponse.json({ success: false, error: "Admin order action failed" }, { status: 500 });

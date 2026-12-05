@@ -34,8 +34,30 @@ interface AdminOrder {
   failureReason?: string | null;
   purchaseSmsSentAt?: string | null;
   deliverySmsSentAt?: string | null;
+  supportReported?: boolean;
+  supportReportedAt?: string | null;
+  supportMessage?: string | null;
+  supportResolvedAt?: string | null;
   logs?: { event: string; details: string; createdAt: string }[];
   createdAt: string;
+}
+
+function getOrderStatusBadge(o: AdminOrder) {
+  if (o.status === "DELIVERED") {
+    return { label: "DELIVERED", cls: "bg-emerald-100 text-emerald-800", sub: null };
+  }
+  if (o.status === "FAILED" || o.status === "CANCELLED") {
+    return { label: o.status, cls: "bg-red-100 text-red-800", sub: null };
+  }
+  if (o.status === "PENDING_PAYMENT") {
+    return { label: "AWAITING PAY", cls: "bg-slate-100 text-slate-700", sub: null };
+  }
+  const hasPlacement = Boolean(o.providerOrderNumber || o.providerReference);
+  return {
+    label: "PENDING",
+    cls: "bg-amber-100 text-amber-800",
+    sub: hasPlacement ? "Waiting on provider" : "Queued for provider",
+  };
 }
 
 interface AdminBundle {
@@ -235,11 +257,19 @@ export default function AdminDashboardPage() {
   const kpis = useMemo(() => {
     const totalOrders = orders.length;
     const delivered = orders.filter((o) => o.status === "DELIVERED");
+    const supportReports = orders.filter(
+      (o) => Boolean(o.supportReported) && !o.supportResolvedAt
+    );
     const flagged = orders.filter(
-      (o) => o.status === "FAILED" || o.status === "CANCELLED" || o.isStuck || o.needsAdminAttention
+      (o) =>
+        o.status === "FAILED" ||
+        o.status === "CANCELLED" ||
+        o.isStuck ||
+        o.needsAdminAttention ||
+        (Boolean(o.supportReported) && !o.supportResolvedAt)
     );
     const inFlight = orders.filter((o) =>
-      ["DELIVERING", "QUEUED", "PAID", "PENDING_PAYMENT"].includes(o.status)
+      ["DELIVERING", "QUEUED", "PAID"].includes(o.status)
     );
     const totalRevenueGhs = delivered.reduce((sum, o) => sum + o.amountGhs, 0);
     const successRate = totalOrders > 0 ? Math.round((delivered.length / totalOrders) * 100) : 100;
@@ -250,20 +280,14 @@ export default function AdminDashboardPage() {
       successRate,
       deliveredCount: delivered.length,
       flaggedCount: flagged.length,
+      supportCount: supportReports.length,
       inFlightCount: inFlight.length,
     };
   }, [orders]);
 
   const runOrderAction = async (
     orderId: string,
-    action:
-      | "retry"
-      | "mark_delivered"
-      | "resend_purchase_sms"
-      | "resend_delivery_sms"
-      | "refund_customer"
-      | "mark_customer_refunded"
-      | "refund_provider"
+    action: "resolve_support" | "resend_purchase_sms" | "resend_delivery_sms"
   ) => {
     setActionBusyId(`${orderId}:${action}`);
     setActionFeedback("");
@@ -510,22 +534,22 @@ export default function AdminDashboardPage() {
 
             <div className="bg-white rounded-3xl p-4 sm:p-5 border border-slate-200 shadow-sm space-y-1">
               <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                In-Flight / Queued
+                Pending Delivery
               </span>
               <div className="text-xl sm:text-2xl font-black text-amber-600">
                 {kpis.inFlightCount}
               </div>
-              <p className="text-[11px] text-slate-500">Delivering or queued</p>
+              <p className="text-[11px] text-slate-500">Waiting on provider</p>
             </div>
 
             <div className="bg-white rounded-3xl p-4 sm:p-5 border border-slate-200 shadow-sm space-y-1">
               <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                Flagged / Stuck
+                Support / Failed
               </span>
               <div className="text-xl sm:text-2xl font-black text-red-600">
                 {kpis.flaggedCount}
               </div>
-              <p className="text-[11px] text-slate-500">Needs admin review</p>
+              <p className="text-[11px] text-slate-500">{kpis.supportCount} open support report(s)</p>
             </div>
           </div>
 
@@ -573,18 +597,25 @@ export default function AdminDashboardPage() {
             </div>
 
             <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100 text-xs">
-              {["", "DELIVERED", "DELIVERING", "QUEUED", "PAID", "FAILED", "CANCELLED"].map((s) => (
+              {[
+                { code: "", label: "All Statuses" },
+                { code: "DELIVERED", label: "DELIVERED" },
+                { code: "PENDING", label: "PENDING" },
+                { code: "FAILED", label: "FAILED" },
+                { code: "SUPPORT", label: "SUPPORT REPORTS" },
+                { code: "CANCELLED", label: "CANCELLED" },
+              ].map((s) => (
                 <button
-                  key={s}
+                  key={s.code}
                   type="button"
-                  onClick={() => setFilterStatus(s)}
+                  onClick={() => setFilterStatus(s.code)}
                   className={`min-h-[44px] px-3 py-1.5 rounded-xl font-bold transition-colors ${
-                    filterStatus === s
+                    filterStatus === s.code
                       ? "bg-blue-600 text-white"
                       : "bg-slate-50 text-slate-600 border border-slate-200 hover:bg-slate-100"
                   }`}
                 >
-                  {s === "" ? "All Statuses" : s}
+                  {s.label}
                 </button>
               ))}
             </div>
@@ -611,13 +642,16 @@ export default function AdminDashboardPage() {
                         <th className="px-4 py-3.5">Network / Bundle</th>
                         <th className="px-4 py-3.5">Amount</th>
                         <th className="px-4 py-3.5">Status</th>
-                        <th className="px-4 py-3.5">Refunds</th>
+                        <th className="px-4 py-3.5">Support</th>
                         <th className="px-4 py-3.5">Provider Order#</th>
                         <th className="px-4 py-3.5 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {filteredOrders.map((o) => (
+                      {filteredOrders.map((o) => {
+                        const badge = getOrderStatusBadge(o);
+                        const hasOpenSupport = Boolean(o.supportReported) && !o.supportResolvedAt;
+                        return (
                         <tr key={o.id} className="hover:bg-slate-50/70">
                           <td className="px-4 py-3.5 font-mono font-bold text-slate-900">
                             {o.reference}
@@ -637,103 +671,49 @@ export default function AdminDashboardPage() {
                           </td>
                           <td className="px-4 py-3.5">
                             <span
-                              className={`inline-block text-[10px] font-extrabold px-2.5 py-0.5 rounded-full uppercase ${
-                                o.status === "DELIVERED"
-                                  ? "bg-emerald-100 text-emerald-800"
-                                  : o.status === "FAILED" || o.status === "CANCELLED"
-                                  ? "bg-red-100 text-red-800"
-                                  : "bg-amber-100 text-amber-800"
-                              }`}
+                              className={`inline-block text-[10px] font-extrabold px-2.5 py-0.5 rounded-full uppercase ${badge.cls}`}
                             >
-                              {o.status}
+                              {badge.label}
                             </span>
-                            {o.providerStatus && (
+                            {(badge.sub || o.providerStatus) && (
                               <span className="block text-[10px] text-slate-400 mt-0.5">
-                                Prov: {o.providerStatus}
+                                {badge.sub || `Prov: ${o.providerStatus}`}
                               </span>
                             )}
                           </td>
-                          <td className="px-4 py-3.5 text-[11px]">
-                            <div>Cust: <strong>{o.customerRefundStatus ?? "NONE"}</strong></div>
-                            <div className="text-slate-400">Prov: {o.providerRefundStatus ?? "NONE"}</div>
+                          <td className="px-4 py-3.5 text-[11px] max-w-[200px]">
+                            {hasOpenSupport ? (
+                              <div className="space-y-0.5">
+                                <span className="inline-block px-2 py-0.5 rounded-full bg-red-100 text-red-700 font-extrabold text-[10px]">
+                                  SUPPORT REPORT
+                                </span>
+                                {o.supportMessage && (
+                                  <p className="text-slate-600 truncate" title={o.supportMessage}>
+                                    {o.supportMessage}
+                                  </p>
+                                )}
+                              </div>
+                            ) : o.supportReported ? (
+                              <span className="text-emerald-700 font-semibold">Resolved ✓</span>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
                           </td>
                           <td className="px-4 py-3.5 font-mono text-[11px] text-slate-600">
                             {o.providerOrderNumber || o.providerReference || "—"}
                           </td>
-                          <td className="px-4 py-3.5 text-right whitespace-nowrap space-x-1.5">
-                            {(o.status === "FAILED" || o.status === "QUEUED" || o.status === "CANCELLED") && (
-                              <button
-                                type="button"
-                                onClick={() => runOrderAction(o.reference, "retry")}
-                                disabled={actionBusyId === `${o.reference}:retry`}
-                                className="min-h-[36px] px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-lg disabled:opacity-50"
-                              >
-                                Retry
-                              </button>
-                            )}
-                            {Boolean(o.paidAt) &&
-                              o.status !== "DELIVERED" &&
-                              o.status !== "CANCELLED" && (
-                                <button
-                                  type="button"
-                                  onClick={() => runOrderAction(o.reference, "mark_delivered")}
-                                  disabled={actionBusyId === `${o.reference}:mark_delivered`}
-                                  title="Mark as DELIVERED and send delivery SMS"
-                                  className="min-h-[36px] px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg disabled:opacity-50"
-                                >
-                                  Mark Delivered
-                                </button>
-                              )}
-                            {Boolean(o.paidAt) &&
-                              o.status !== "DELIVERED" &&
-                              o.customerRefundStatus !== "REFUNDED" && (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => runOrderAction(o.reference, "refund_customer")}
-                                    disabled={actionBusyId === `${o.reference}:refund_customer`}
-                                    className="min-h-[36px] px-2.5 py-1 bg-red-600 hover:bg-red-700 text-white font-bold rounded-lg disabled:opacity-50"
-                                  >
-                                    Customer Refund
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      runOrderAction(o.reference, "mark_customer_refunded")
-                                    }
-                                    disabled={
-                                      actionBusyId === `${o.reference}:mark_customer_refunded`
-                                    }
-                                    title="Mark order as refunded after manual Mobile Money transfer"
-                                    className="min-h-[36px] px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold rounded-lg disabled:opacity-50"
-                                  >
-                                    Mark Refunded
-                                  </button>
-                                </>
-                              )}
-                            {o.status !== "DELIVERED" &&
-                              o.providerRefundStatus !== "REFUNDED" &&
-                              Boolean(o.providerReference || o.providerOrderNumber) && (
-                                <button
-                                  type="button"
-                                  onClick={() => runOrderAction(o.reference, "refund_provider")}
-                                  disabled={actionBusyId === `${o.reference}:refund_provider`}
-                                  title="Request wallet refund from DataHubGH (POST /refund)"
-                                  className="min-h-[36px] px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg disabled:opacity-50"
-                                >
-                                  Prov Refund
-                                </button>
-                              )}
+                          <td className="px-4 py-3.5 text-right whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() => setSelectedOrderLogs(o)}
-                              className="min-h-[36px] px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg"
+                              className="min-h-[36px] px-3 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg"
                             >
                               Details
                             </button>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -741,7 +721,10 @@ export default function AdminDashboardPage() {
 
               {/* Mobile Stacked Cards */}
               <div className="lg:hidden space-y-3">
-                {filteredOrders.map((o) => (
+                {filteredOrders.map((o) => {
+                  const badge = getOrderStatusBadge(o);
+                  const hasOpenSupport = Boolean(o.supportReported) && !o.supportResolvedAt;
+                  return (
                   <div
                     key={o.id}
                     className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 space-y-3"
@@ -750,17 +733,18 @@ export default function AdminDashboardPage() {
                       <span className="font-mono text-xs font-bold text-slate-900 truncate">
                         {o.reference}
                       </span>
-                      <span
-                        className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase shrink-0 ${
-                          o.status === "DELIVERED"
-                            ? "bg-emerald-100 text-emerald-800"
-                            : o.status === "FAILED" || o.status === "CANCELLED"
-                            ? "bg-red-100 text-red-800"
-                            : "bg-amber-100 text-amber-800"
-                        }`}
-                      >
-                        {o.status}
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {hasOpenSupport && (
+                          <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-red-100 text-red-700">
+                            SUPPORT
+                          </span>
+                        )}
+                        <span
+                          className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase ${badge.cls}`}
+                        >
+                          {badge.label}
+                        </span>
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 rounded-2xl p-3">
@@ -784,88 +768,39 @@ export default function AdminDashboardPage() {
                       </div>
                       <div>
                         <span className="text-[10px] font-bold uppercase text-slate-400 block">
-                          Refunds
+                          Provider Stage
                         </span>
                         <span className="font-semibold text-slate-700">
-                          Cust: {o.customerRefundStatus ?? "NONE"}
+                          {badge.sub || o.providerStatus || "—"}
                         </span>
                       </div>
                     </div>
 
-                    {o.flagReason && (
+                    {hasOpenSupport && (
+                      <div className="p-2.5 bg-amber-50 border border-amber-200 text-amber-900 text-[11px] rounded-xl font-medium">
+                        <strong className="block">Customer Support Report:</strong>
+                        {o.supportMessage || "Customer reported bundle not received."}
+                      </div>
+                    )}
+
+                    {o.flagReason && !hasOpenSupport && (
                       <div className="p-2.5 bg-red-50 text-red-700 text-[11px] rounded-xl font-medium">
                         {o.flagReason}
                       </div>
                     )}
 
                     <div className="flex flex-wrap gap-2">
-                      {(o.status === "FAILED" || o.status === "QUEUED" || o.status === "CANCELLED") && (
-                        <button
-                          type="button"
-                          onClick={() => runOrderAction(o.reference, "retry")}
-                          className="min-h-[44px] flex-1 px-3 py-2 bg-amber-500 text-white rounded-xl text-xs font-bold"
-                        >
-                          Retry
-                        </button>
-                      )}
-                      {Boolean(o.paidAt) &&
-                        o.status !== "DELIVERED" &&
-                        o.status !== "CANCELLED" && (
-                          <button
-                            type="button"
-                            onClick={() => runOrderAction(o.reference, "mark_delivered")}
-                            disabled={actionBusyId === `${o.reference}:mark_delivered`}
-                            className="min-h-[44px] flex-1 px-3 py-2 bg-emerald-600 text-white rounded-xl text-xs font-bold disabled:opacity-50"
-                          >
-                            Mark Delivered
-                          </button>
-                        )}
-                      {Boolean(o.paidAt) &&
-                        o.status !== "DELIVERED" &&
-                        o.customerRefundStatus !== "REFUNDED" && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => runOrderAction(o.reference, "refund_customer")}
-                              disabled={actionBusyId === `${o.reference}:refund_customer`}
-                              className="min-h-[44px] flex-1 px-3 py-2 bg-red-600 text-white rounded-xl text-xs font-bold disabled:opacity-50"
-                            >
-                              Customer Refund
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                runOrderAction(o.reference, "mark_customer_refunded")
-                              }
-                              disabled={actionBusyId === `${o.reference}:mark_customer_refunded`}
-                              className="min-h-[44px] flex-1 px-3 py-2 bg-rose-50 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold disabled:opacity-50"
-                            >
-                              Mark Refunded
-                            </button>
-                          </>
-                        )}
-                      {o.status !== "DELIVERED" &&
-                        o.providerRefundStatus !== "REFUNDED" &&
-                        Boolean(o.providerReference || o.providerOrderNumber) && (
-                          <button
-                            type="button"
-                            onClick={() => runOrderAction(o.reference, "refund_provider")}
-                            disabled={actionBusyId === `${o.reference}:refund_provider`}
-                            className="min-h-[44px] flex-1 px-3 py-2 bg-indigo-600 text-white rounded-xl text-xs font-bold disabled:opacity-50"
-                          >
-                            Prov Refund
-                          </button>
-                        )}
                       <button
                         type="button"
                         onClick={() => setSelectedOrderLogs(o)}
-                        className="min-h-[44px] px-3 py-2 bg-slate-100 text-slate-700 rounded-xl text-xs font-semibold"
+                        className="min-h-[44px] w-full px-3 py-2 bg-slate-100 text-slate-800 rounded-xl text-xs font-bold"
                       >
-                        Details
+                        View Details & Timeline
                       </button>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </>
           )}
@@ -1282,22 +1217,29 @@ export default function AdminDashboardPage() {
                       )}
                     </div>
                     {providerData.webhookConfig?.webhookUrl && (
-                      <div className="flex items-center gap-2">
-                        <code className="flex-1 min-w-0 truncate px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 font-mono text-[11px] text-slate-700">
-                          {providerData.webhookConfig.webhookUrl}
-                        </code>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (providerData.webhookConfig?.webhookUrl) {
-                              navigator.clipboard?.writeText(providerData.webhookConfig.webhookUrl);
-                              setActionFeedback("Webhook URL copied. Paste it in DataHubGH -> API Keys -> Add Webhook URL.");
-                            }
-                          }}
-                          className="min-h-[36px] px-3 py-1 bg-slate-900 text-white rounded-lg font-bold text-[11px] shrink-0"
-                        >
-                          Copy
-                        </button>
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <code className="flex-1 min-w-0 truncate px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 font-mono text-[11px] text-slate-700">
+                            {providerData.webhookConfig.webhookUrl}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (providerData.webhookConfig?.webhookUrl) {
+                                navigator.clipboard?.writeText(providerData.webhookConfig.webhookUrl);
+                                setActionFeedback("Webhook URL copied. Paste it in DataHubGH -> API Keys -> Add Webhook URL.");
+                              }
+                            }}
+                            className="min-h-[36px] px-3 py-1 bg-slate-900 text-white rounded-lg font-bold text-[11px] shrink-0"
+                          >
+                            Copy
+                          </button>
+                        </div>
+                        {!providerData.webhookConfig.configured && (
+                          <p className="text-[11px] text-amber-700">
+                            After saving DATAHUB_WEBHOOK_SECRET in Vercel, trigger a Vercel Redeploy so the server picks up the env var.
+                          </p>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1434,55 +1376,50 @@ export default function AdminDashboardPage() {
                 </div>
               </div>
 
-              {/* Failed, Queued & Stuck Orders */}
+              {/* Support Reports, Failed & Pending Attention Orders */}
               <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-sm space-y-3">
                 <h2 className="text-sm font-black text-slate-900 uppercase tracking-wider">
-                  Failed, Queued & Stuck Orders ({providerData.attentionOrders.length})
+                  Support Reports & Attention Orders ({providerData.attentionOrders.length})
                 </h2>
 
                 {providerData.attentionOrders.length === 0 ? (
-                  <p className="text-xs text-slate-500">No failed or stuck orders right now.</p>
+                  <p className="text-xs text-slate-500">No support reports or failed orders right now.</p>
                 ) : (
                   <div className="space-y-2.5">
-                    {providerData.attentionOrders.map((o) => (
+                    {providerData.attentionOrders.map((o) => {
+                      const badge = getOrderStatusBadge(o);
+                      const hasOpenSupport = Boolean(o.supportReported) && !o.supportResolvedAt;
+                      return (
                       <div
                         key={o.reference}
                         className="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs"
                       >
                         <div className="space-y-1">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="font-mono font-bold text-slate-900">{o.reference}</span>
-                            <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-800 text-[10px] font-bold">
-                              {o.isStuck ? "STUCK" : o.status}
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${badge.cls}`}>
+                              {o.isStuck ? "PENDING (STUCK)" : badge.label}
                             </span>
+                            {hasOpenSupport && (
+                              <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-700 text-[10px] font-extrabold">
+                                SUPPORT REPORT
+                              </span>
+                            )}
                           </div>
                           <p className="text-slate-600">
-                            {o.network} • {o.bundle} • GH₵ {o.amountGhs.toFixed(2)}
+                            {o.network} • {o.bundle} • {o.recipientPhone} • GH₵ {o.amountGhs.toFixed(2)}
                           </p>
-                          {o.flagReason && <p className="text-red-700 font-semibold">{o.flagReason}</p>}
+                          {hasOpenSupport && (
+                            <p className="text-amber-900 font-semibold">
+                              Customer Report: {o.supportMessage || "Bundle not received"}
+                            </p>
+                          )}
+                          {o.flagReason && !hasOpenSupport && (
+                            <p className="text-red-700 font-semibold">{o.flagReason}</p>
+                          )}
                         </div>
 
                         <div className="flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            onClick={() => runOrderAction(o.reference, "retry")}
-                            disabled={actionBusyId === `${o.reference}:retry`}
-                            className="min-h-[44px] px-3.5 py-2 bg-amber-500 text-white rounded-xl font-bold disabled:opacity-50"
-                          >
-                            Retry
-                          </button>
-                          {Boolean(o.paidAt) &&
-                            o.status !== "DELIVERED" &&
-                            o.status !== "CANCELLED" && (
-                              <button
-                                type="button"
-                                onClick={() => runOrderAction(o.reference, "mark_delivered")}
-                                disabled={actionBusyId === `${o.reference}:mark_delivered`}
-                                className="min-h-[44px] px-3.5 py-2 bg-emerald-600 text-white rounded-xl font-bold disabled:opacity-50"
-                              >
-                                Mark Delivered
-                              </button>
-                            )}
                           {(o.networkCode === "YELLO" || o.networkCode === "mtn_xpress") && (
                             <button
                               type="button"
@@ -1493,44 +1430,30 @@ export default function AdminDashboardPage() {
                               Submit Beneficiary
                             </button>
                           )}
-                          {Boolean(o.paidAt) && o.customerRefundStatus !== "REFUNDED" && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => runOrderAction(o.reference, "refund_customer")}
-                                disabled={actionBusyId === `${o.reference}:refund_customer`}
-                                className="min-h-[44px] px-3.5 py-2 bg-red-600 text-white rounded-xl font-bold disabled:opacity-50"
-                              >
-                                Customer Refund
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  runOrderAction(o.reference, "mark_customer_refunded")
-                                }
-                                disabled={
-                                  actionBusyId === `${o.reference}:mark_customer_refunded`
-                                }
-                                className="min-h-[44px] px-3.5 py-2 bg-rose-50 text-rose-700 border border-rose-200 rounded-xl font-bold disabled:opacity-50"
-                              >
-                                Mark Refunded
-                              </button>
-                            </>
+                          {hasOpenSupport && (
+                            <button
+                              type="button"
+                              onClick={() => runOrderAction(o.reference, "resolve_support")}
+                              disabled={actionBusyId === `${o.reference}:resolve_support`}
+                              className="min-h-[44px] px-3.5 py-2 bg-emerald-600 text-white rounded-xl font-bold disabled:opacity-50"
+                            >
+                              Mark Support Resolved
+                            </button>
                           )}
-                          {o.providerRefundStatus !== "REFUNDED" &&
-                            Boolean(o.providerReference || o.providerOrderNumber) && (
-                              <button
-                                type="button"
-                                onClick={() => runOrderAction(o.reference, "refund_provider")}
-                                disabled={actionBusyId === `${o.reference}:refund_provider`}
-                                className="min-h-[44px] px-3.5 py-2 bg-indigo-600 text-white rounded-xl font-bold disabled:opacity-50"
-                              >
-                                Provider Refund
-                              </button>
-                            )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedOrderLogs(o);
+                              setActiveTab("orders");
+                            }}
+                            className="min-h-[44px] px-3.5 py-2 bg-slate-200 text-slate-800 rounded-xl font-bold"
+                          >
+                            Inspect
+                          </button>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1663,6 +1586,45 @@ export default function AdminDashboardPage() {
                     : "Not sent"}
                 </span>
               </div>
+              {selectedOrderLogs.supportReported && (
+                <div
+                  className={`p-3.5 rounded-2xl border space-y-2 ${
+                    selectedOrderLogs.supportResolvedAt
+                      ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                      : "bg-amber-50 border-amber-200 text-amber-900"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-extrabold uppercase text-[11px]">
+                      {selectedOrderLogs.supportResolvedAt
+                        ? "Customer Support Report (Resolved ✓)"
+                        : "Customer Support Report (Open)"}
+                    </span>
+                    {selectedOrderLogs.supportReportedAt && (
+                      <span className="text-[10px]">
+                        {new Date(selectedOrderLogs.supportReportedAt).toLocaleString()}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs">
+                    {selectedOrderLogs.supportMessage ||
+                      "Customer reported bundle has not been received."}
+                  </p>
+                  <p className="text-[11px] font-mono">
+                    Customer Payer Phone: {selectedOrderLogs.customerPhone}
+                  </p>
+                  {!selectedOrderLogs.supportResolvedAt && (
+                    <button
+                      type="button"
+                      onClick={() => runOrderAction(selectedOrderLogs.reference, "resolve_support")}
+                      disabled={actionBusyId === `${selectedOrderLogs.reference}:resolve_support`}
+                      className="min-h-[44px] w-full px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold disabled:opacity-50"
+                    >
+                      Mark Support Issue Resolved
+                    </button>
+                  )}
+                </div>
+              )}
               {selectedOrderLogs.failureReason && (
                 <div className="p-3 bg-red-50 text-red-700 rounded-xl font-medium">
                   Internal Error: {selectedOrderLogs.failureReason}

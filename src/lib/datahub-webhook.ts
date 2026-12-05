@@ -18,6 +18,14 @@ function constantTimeMatch(provided: string, expected: string): boolean {
   return timingSafeEqual(a, b);
 }
 
+export function getWebhookSecret(): string {
+  return (
+    process.env.DATAHUB_WEBHOOK_SECRET ||
+    process.env.DATAHUBGH_WEBHOOK_SECRET ||
+    ""
+  ).trim();
+}
+
 export function extractWebhookSecret(req: NextRequest, pathSecret?: string): string {
   if (pathSecret && pathSecret.trim()) return pathSecret.trim();
   const querySecret = req.nextUrl.searchParams.get("secret")?.trim();
@@ -31,12 +39,12 @@ export async function verifyWebhookRequest(
   req: NextRequest,
   pathSecret?: string
 ): Promise<{ ok: boolean; reason?: string }> {
-  const expected = (process.env.DATAHUB_WEBHOOK_SECRET ?? "").trim();
+  const expected = getWebhookSecret();
   const provided = extractWebhookSecret(req, pathSecret);
 
   if (!expected) {
     const reason =
-      "DATAHUB_WEBHOOK_SECRET is not configured on the server. Set it in Vercel Environment Variables.";
+      "DATAHUB_WEBHOOK_SECRET is not configured on the server. Set it in Vercel Environment Variables and redeploy.";
     await Promise.all([
       updateProviderState({
         alertMessage: reason,
@@ -79,6 +87,12 @@ export async function verifyWebhookRequest(
     });
     return { ok: false, reason };
   }
+
+  await updateProviderState({
+    alertMessage: null,
+    alertAt: null,
+    alertHttpStatus: null,
+  }).catch(() => {});
 
   return { ok: true };
 }

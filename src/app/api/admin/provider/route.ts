@@ -5,10 +5,13 @@ import {
   getRecentProviderCallLogs,
   getAdminOrders,
   flagStuckOrders,
+  updateProviderState,
 } from "@/lib/firestore";
 import { getProviderRateLimitUsage } from "@/lib/rate-limit-provider";
 import { getProvider } from "@/lib/providers";
 import { getMnotifyStatusSummary, sendMnotifySms } from "@/lib/notifications/mnotify";
+import { getWebhookSecret } from "@/lib/datahub-webhook";
+import { reconcilePreviousOrders } from "@/lib/order-service";
 
 export const dynamic = "force-dynamic";
 
@@ -18,6 +21,7 @@ export async function GET(req: NextRequest) {
   }
 
   try {
+    await reconcilePreviousOrders();
     await flagStuckOrders(30);
 
     const [providerState, rateLimitUsage, callLogs, allOrders] = await Promise.all([
@@ -27,10 +31,30 @@ export async function GET(req: NextRequest) {
       getAdminOrders(),
     ]);
 
+    const webhookSecret = getWebhookSecret();
+    let cleanedProviderState = providerState;
+    if (
+      webhookSecret &&
+      providerState.alertMessage &&
+      providerState.alertMessage.toUpperCase().includes("WEBHOOK_SECRET")
+    ) {
+      cleanedProviderState = {
+        ...providerState,
+        alertMessage: null,
+        alertAt: null,
+        alertHttpStatus: null,
+      };
+      await updateProviderState({
+        alertMessage: null,
+        alertAt: null,
+        alertHttpStatus: null,
+      }).catch(() => {});
+    }
+
     const lowBalanceThreshold = Number(process.env.DATAHUB_LOW_BALANCE_GHS ?? 50);
     const isLowBalance =
-      providerState.walletBalanceGhs !== null &&
-      providerState.walletBalanceGhs <= lowBalanceThreshold;
+      cleanedProviderState.walletBalanceGhs !== null &&
+      cleanedProviderState.walletBalanceGhs <= lowBalanceThreshold;
 
     const attentionOrders = allOrders.filter(
       (o) =>
@@ -38,11 +62,11 @@ export async function GET(req: NextRequest) {
         o.status === "CANCELLED" ||
         o.status === "QUEUED" ||
         o.isStuck ||
-        o.needsAdminAttention
+        o.needsAdminAttention ||
+        (Boolean(o.supportReported) && !o.supportResolvedAt)
     );
 
     const provider = getProvider();
-    const webhookSecret = (process.env.DATAHUB_WEBHOOK_SECRET ?? "").trim();
     const proto = req.headers.get("x-forwarded-proto") ?? "https";
     const host = req.headers.get("host") ?? "your-domain.com";
     const origin = `${proto}://${host}`;
@@ -54,7 +78,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       success: true,
       providerState: {
-        ...providerState,
+        ...cleanedProviderState,
         lowBalanceThresholdGhs: lowBalanceThreshold,
         isLowBalance,
       },

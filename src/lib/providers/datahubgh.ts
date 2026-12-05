@@ -653,10 +653,10 @@ export const datahubGhProvider: DataProvider = {
           orderNumber,
           walletBalanceGhs: currentBalance,
           httpStatus: res.status,
-          message: String(data.message ?? remoteStatus),
+          message: remoteStatus,
           friendlyMessage: isCompleted
             ? "Data bundle delivered successfully."
-            : "Your data bundle is being processed.",
+            : "Order placed with provider — pending delivery to recipient.",
           status: isCompleted ? "COMPLETED" : "PENDING",
         };
       }

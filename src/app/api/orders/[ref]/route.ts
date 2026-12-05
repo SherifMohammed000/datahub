@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getOrderByReference, type OrderStatus } from "@/lib/firestore";
-import { verifyAndSyncOrderPayment } from "@/lib/order-service";
+import { reconcilePreviousOrders, verifyAndSyncOrderPayment } from "@/lib/order-service";
 import { priceLabel, volumeLabel } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
-function toCustomerStatus(status: OrderStatus): "Processing" | "Delivered" | "Failed" {
+function toCustomerStatus(status: OrderStatus): "Pending" | "Delivered" | "Failed" {
   switch (status) {
     case "DELIVERED":
       return "Delivered";
@@ -17,7 +17,7 @@ function toCustomerStatus(status: OrderStatus): "Processing" | "Delivered" | "Fa
     case "QUEUED":
     case "DELIVERING":
     default:
-      return "Processing";
+      return "Pending";
   }
 }
 
@@ -41,6 +41,9 @@ export async function GET(
     if (order.status === "PENDING_PAYMENT" && order.paymentGateway === "paystack") {
       await verifyAndSyncOrderPayment(ref);
       order = (await getOrderByReference(ref)) ?? order;
+    } else if (order.status !== "DELIVERED" && order.status !== "CANCELLED") {
+      await reconcilePreviousOrders([order]);
+      order = (await getOrderByReference(ref)) ?? order;
     }
 
     const customerStatus = toCustomerStatus(order.status);
@@ -56,6 +59,10 @@ export async function GET(
         internalStage: order.status,
         customerMessage: order.customerMessage,
         customerRefundStatus: order.customerRefundStatus,
+        supportReported: Boolean(order.supportReported),
+        supportReportedAt: order.supportReportedAt ?? null,
+        supportMessage: order.supportMessage ?? null,
+        supportResolvedAt: order.supportResolvedAt ?? null,
         amountGhs: order.amountGhs,
         amountFormatted: priceLabel(order.amountGhs),
         paymentGateway: order.paymentGateway,

@@ -25,6 +25,11 @@ interface UserOrder {
   amountGhs: number;
   amountFormatted: string;
   status: string;
+  paidAt?: string | null;
+  supportReported?: boolean;
+  supportReportedAt?: string | null;
+  supportMessage?: string | null;
+  supportResolvedAt?: string | null;
   paymentGateway: string;
   dataProvider: string;
   firebaseSynced: boolean;
@@ -39,6 +44,10 @@ export default function UserDashboardPage() {
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
+  const [supportOrder, setSupportOrder] = useState<UserOrder | null>(null);
+  const [supportNote, setSupportNote] = useState("");
+  const [submittingSupport, setSubmittingSupport] = useState(false);
+  const [supportFeedback, setSupportFeedback] = useState("");
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -73,6 +82,33 @@ export default function UserDashboardPage() {
   const handleLogout = async () => {
     await fetch("/api/auth/logout", { method: "POST" });
     window.location.assign("/");
+  };
+
+  const handleSubmitSupport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supportOrder) return;
+    setSubmittingSupport(true);
+    setSupportFeedback("");
+    try {
+      const res = await fetch(`/api/orders/${supportOrder.reference}/support`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ note: supportNote }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setSupportFeedback(data.message || "Support notified.");
+        setSupportOrder(null);
+        setSupportNote("");
+        await fetchData();
+      } else {
+        setSupportFeedback(data.error || "Failed to submit support report.");
+      }
+    } catch {
+      setSupportFeedback("Network error submitting support report.");
+    } finally {
+      setSubmittingSupport(false);
+    }
   };
 
   // Filtered orders
@@ -191,6 +227,19 @@ export default function UserDashboardPage() {
         </div>
       </div>
 
+      {supportFeedback && (
+        <div className="bg-blue-50 border border-blue-200 text-blue-900 text-xs font-semibold px-4 py-3 rounded-2xl flex items-center justify-between gap-2">
+          <span>{supportFeedback}</span>
+          <button
+            type="button"
+            onClick={() => setSupportFeedback("")}
+            className="min-w-[36px] min-h-[36px] font-bold"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* Purchases History Card */}
       <div className="bg-white rounded-3xl p-5 sm:p-6 shadow-sm border border-slate-200 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -296,6 +345,24 @@ export default function UserDashboardPage() {
                           </span>
                         </td>
                         <td className="px-4 py-3.5 text-right whitespace-nowrap space-x-2">
+                          {Boolean(o.paidAt) && !isDelivered && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSupportOrder(o);
+                                setSupportNote(o.supportMessage || "");
+                              }}
+                              className={`inline-flex items-center min-h-[36px] text-xs font-bold px-2.5 py-1 rounded-lg transition-colors ${
+                                o.supportReported && !o.supportResolvedAt
+                                  ? "bg-amber-100 text-amber-800 border border-amber-200"
+                                  : "bg-red-50 hover:bg-red-100 text-red-700 border border-red-200"
+                              }`}
+                            >
+                              {o.supportReported && !o.supportResolvedAt
+                                ? "Reported ✓"
+                                : "Report Support"}
+                            </button>
+                          )}
                           <Link
                             href={`/order/${o.reference}`}
                             className="inline-flex items-center min-h-[36px] text-xs font-bold text-blue-600 hover:underline"
@@ -353,11 +420,29 @@ export default function UserDashboardPage() {
                       <span className="font-black text-blue-700 text-sm">{o.amountFormatted}</span>
                     </div>
 
-                    <div className="border-t border-slate-200 pt-2 flex items-center justify-between gap-2">
+                    <div className="border-t border-slate-200 pt-2 flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[10px] text-slate-400">
                         {new Date(o.createdAt).toLocaleDateString()}
                       </span>
-                      <div className="flex items-center gap-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {Boolean(o.paidAt) && !isDelivered && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSupportOrder(o);
+                              setSupportNote(o.supportMessage || "");
+                            }}
+                            className={`min-h-[44px] inline-flex items-center text-xs font-bold px-3 py-1 rounded-lg ${
+                              o.supportReported && !o.supportResolvedAt
+                                ? "bg-amber-100 text-amber-800 border border-amber-200"
+                                : "bg-red-50 text-red-700 border border-red-200"
+                            }`}
+                          >
+                            {o.supportReported && !o.supportResolvedAt
+                              ? "Reported ✓"
+                              : "Report Support"}
+                          </button>
+                        )}
                         <Link
                           href={`/buy?network=${encodeURIComponent(o.networkCode)}&phone=${encodeURIComponent(o.recipientPhone)}`}
                           className="min-h-[44px] inline-flex items-center text-xs font-semibold px-3 py-1 bg-white border border-slate-200 text-slate-700 rounded-lg"
@@ -368,7 +453,7 @@ export default function UserDashboardPage() {
                           href={`/order/${o.reference}`}
                           className="min-h-[44px] inline-flex items-center text-xs font-bold text-blue-600 hover:underline"
                         >
-                          Track Delivery →
+                          Track →
                         </Link>
                       </div>
                     </div>
@@ -379,6 +464,54 @@ export default function UserDashboardPage() {
           </>
         )}
       </div>
+
+      {supportOrder && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-md rounded-3xl p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="font-black text-slate-900 text-base">Report Undelivered Bundle</h3>
+                <p className="text-xs font-mono text-slate-500">{supportOrder.reference}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSupportOrder(null)}
+                className="min-w-[44px] min-h-[44px] rounded-full bg-slate-100 text-slate-600 flex items-center justify-center font-bold"
+              >
+                ✕
+              </button>
+            </div>
+            <p className="text-xs text-slate-600">
+              Report {supportOrder.bundle} ({supportOrder.network}) for {supportOrder.recipientPhone} so our admin support team can check it immediately.
+            </p>
+            <form onSubmit={handleSubmitSupport} className="space-y-3">
+              <textarea
+                value={supportNote}
+                onChange={(e) => setSupportNote(e.target.value)}
+                rows={3}
+                placeholder="Describe what happened (e.g. Paid 40 mins ago, bundle still not received)..."
+                className="w-full px-4 py-3 text-base sm:text-sm rounded-2xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-blue-600"
+              />
+              <div className="flex gap-2">
+                <button
+                  type="submit"
+                  disabled={submittingSupport}
+                  className="min-h-[44px] flex-1 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-extrabold disabled:opacity-50"
+                >
+                  {submittingSupport ? "Sending..." : "Send Support Report"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSupportOrder(null)}
+                  className="min-h-[44px] px-4 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       <ChangePasswordModal
         isOpen={isChangePasswordOpen}

@@ -8,10 +8,15 @@ interface OrderData {
   reference: string;
   customerPhone: string;
   recipientPhone: string;
-  status: "Processing" | "Delivered" | "Failed";
+  status: "Pending" | "Delivered" | "Failed";
   internalStage: string;
   customerMessage: string;
   customerRefundStatus: string;
+  supportReported?: boolean;
+  supportReportedAt?: string | null;
+  supportMessage?: string | null;
+  supportResolvedAt?: string | null;
+  paidAt?: string | null;
   amountFormatted: string;
   paymentGateway: string;
   createdAt: string;
@@ -27,6 +32,13 @@ export default function OrderStatusPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [isSignedIn, setIsSignedIn] = useState(false);
+
+  const [showSupportForm, setShowSupportForm] = useState(false);
+  const [supportNote, setSupportNote] = useState("");
+  const [submittingSupport, setSubmittingSupport] = useState(false);
+  const [supportFeedback, setSupportFeedback] = useState("");
+
+  const supportPhone = (process.env.NEXT_PUBLIC_BRAND_SUPPORT_PHONE ?? "").trim();
 
   useEffect(() => {
     fetch("/api/user/me")
@@ -57,13 +69,40 @@ export default function OrderStatusPage() {
   useEffect(() => {
     fetchStatus();
     const interval = setInterval(() => {
-      if (order?.status === "Processing") {
+      if (order?.status === "Pending") {
         fetchStatus();
       }
     }, 5000);
 
     return () => clearInterval(interval);
   }, [fetchStatus, order?.status]);
+
+  const handleSubmitSupport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!order) return;
+    setSubmittingSupport(true);
+    setSupportFeedback("");
+    try {
+      const res = await fetch(`/api/orders/${order.reference}/support`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ note: supportNote }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setSupportFeedback(data.message || "Support notified.");
+        setShowSupportForm(false);
+        setSupportNote("");
+        await fetchStatus();
+      } else {
+        setSupportFeedback(data.error || "Could not send support report.");
+      }
+    } catch {
+      setSupportFeedback("Network error submitting support report.");
+    } finally {
+      setSubmittingSupport(false);
+    }
+  };
 
   if (loading) {
     return (
@@ -94,8 +133,8 @@ export default function OrderStatusPage() {
 
   const isDelivered = order.status === "Delivered";
   const isFailed = order.status === "Failed";
-  const isPaidOrBeyond = order.internalStage !== "PENDING_PAYMENT";
-  const isDeliveringOrDone = ["QUEUED", "DELIVERING", "DELIVERED"].includes(order.internalStage);
+  const isPaidOrBeyond = order.internalStage !== "PENDING_PAYMENT" || Boolean(order.paidAt);
+  const isPendingOrDone = ["QUEUED", "DELIVERING", "DELIVERED"].includes(order.internalStage);
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
@@ -106,7 +145,7 @@ export default function OrderStatusPage() {
               ? "bg-emerald-100 text-emerald-600"
               : isFailed
               ? "bg-red-100 text-red-600"
-              : "bg-blue-100 text-blue-600 animate-pulse"
+              : "bg-amber-100 text-amber-600 animate-pulse"
           }`}
         >
           {isDelivered ? "✓" : isFailed ? "✕" : "⏳"}
@@ -128,15 +167,15 @@ export default function OrderStatusPage() {
                 ? "bg-emerald-100 text-emerald-800 border border-emerald-300"
                 : isFailed
                 ? "bg-red-100 text-red-800 border border-red-300"
-                : "bg-indigo-100 text-indigo-800 border border-indigo-300"
+                : "bg-amber-100 text-amber-800 border border-amber-300"
             }`}
           >
             {order.status}
           </span>
 
-          {order.customerRefundStatus !== "NONE" && (
-            <span className="inline-block text-xs font-bold px-3 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300">
-              Refund: {order.customerRefundStatus}
+          {order.supportReported && (
+            <span className="inline-block text-xs font-bold px-3 py-1 rounded-full bg-blue-100 text-blue-800 border border-blue-300">
+              {order.supportResolvedAt ? "Support Resolved ✓" : "Support Notified ✓"}
             </span>
           )}
         </div>
@@ -184,7 +223,7 @@ export default function OrderStatusPage() {
             <div className="relative flex items-start gap-3">
               <div
                 className={`absolute -left-6 mt-0.5 w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold ${
-                  isDeliveringOrDone ? "bg-emerald-500 text-white" : "bg-slate-200 text-slate-600"
+                  isPendingOrDone ? "bg-emerald-500 text-white" : "bg-slate-200 text-slate-600"
                 }`}
               >
                 {isDelivered ? "✓" : "3"}
@@ -197,8 +236,8 @@ export default function OrderStatusPage() {
                   {isDelivered
                     ? "Data bundle credited to recipient"
                     : isFailed
-                    ? "Delivery could not be completed"
-                    : "Processing with network"}
+                    ? "Order placement did not complete"
+                    : "Pending — waiting for provider to issue data"}
                 </p>
               </div>
             </div>
@@ -247,6 +286,87 @@ export default function OrderStatusPage() {
               <span className="font-black text-blue-700 text-sm">{order.amountFormatted}</span>
             </div>
           </div>
+
+          {/* Customer Support Report Section for Paid Non-Delivered Orders */}
+          {Boolean(order.paidAt) && !isDelivered && (
+            <div className="bg-white rounded-3xl p-5 shadow-sm border border-slate-200 space-y-3">
+              <div className="space-y-1">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-800">
+                  Customer Support
+                </h3>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  {order.supportReported
+                    ? `You reported this order on ${
+                        order.supportReportedAt
+                          ? new Date(order.supportReportedAt).toLocaleString()
+                          : "record"
+                      }. Our team can see your report on this order.`
+                    : "Waited a long time and still haven't received your bundle? Report it directly to our support team."}
+                </p>
+              </div>
+
+              {supportFeedback && (
+                <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-blue-800 text-xs font-semibold">
+                  {supportFeedback}
+                </div>
+              )}
+
+              {order.supportReported && order.supportMessage && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs">
+                  <span className="font-bold block">Reported Issue:</span>
+                  <span>{order.supportMessage}</span>
+                </div>
+              )}
+
+              {!showSupportForm ? (
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowSupportForm(true)}
+                    className="min-h-[44px] flex-1 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition-colors"
+                  >
+                    {order.supportReported
+                      ? "Update Support Report"
+                      : "Report Bundle Not Received"}
+                  </button>
+                  {supportPhone && (
+                    <a
+                      href={`tel:${supportPhone}`}
+                      className="min-h-[44px] inline-flex items-center justify-center px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold"
+                    >
+                      Call Support
+                    </a>
+                  )}
+                </div>
+              ) : (
+                <form onSubmit={handleSubmitSupport} className="space-y-2.5">
+                  <textarea
+                    value={supportNote}
+                    onChange={(e) => setSupportNote(e.target.value)}
+                    rows={3}
+                    placeholder="Optional details (e.g. Waited 45 mins, still not credited)..."
+                    className="w-full px-3.5 py-2.5 text-base sm:text-sm rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:outline-none focus:border-blue-600"
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      type="submit"
+                      disabled={submittingSupport}
+                      className="min-h-[44px] flex-1 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold disabled:opacity-50"
+                    >
+                      {submittingSupport ? "Sending..." : "Send Report to Support"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowSupportForm(false)}
+                      className="min-h-[44px] px-4 py-2.5 bg-slate-100 text-slate-700 rounded-xl text-xs font-semibold"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
 
           <Link
             href={isSignedIn ? "/buy" : "/"}

@@ -6,6 +6,7 @@ import {
   getBundleWithNetwork,
   createOrderRecord,
   getOrderByReference,
+  getAdminOrders,
   updateOrderRecord,
   claimOrderForDelivery,
   type OrderRecord,
@@ -420,60 +421,232 @@ export async function refundProviderViaClient(
   return { ok: res.success, message: res.message };
 }
 
-/**
- * Manually mark a paid order as DELIVERED when confirmed delivered on DataHubGH
- * (e.g. missed/unconfigured webhook) and trigger delivery SMS if not yet sent.
- */
-export async function markOrderDeliveredByAdmin(
-  orderRef: string,
-  note = "Confirmed delivered and marked by administrator"
-): Promise<{ ok: boolean; status: string; message: string }> {
-  const order = await getOrderByReference(orderRef);
-  if (!order) return { ok: false, status: "FAILED", message: "Order not found" };
+const FAILURE_LOG_EVENTS = new Set([
+  "PAYMENT_INIT_FAILED",
+  "PAYMENT_FAILED",
+  "PAYMENT_AMOUNT_MISMATCH",
+  "WEBHOOK_AMOUNT_MISMATCH",
+  "FULFILLMENT_FAILED",
+  "FULFILLMENT_422_UNVERIFIED",
+  "FULFILLMENT_AMBIGUOUS_ERROR",
+  "WEBHOOK_FAILED",
+  "WEBHOOK_CANCELLED",
+]);
 
-  if (!order.paidAt) {
+export function hasSuccessfulProviderPlacement(order: OrderRecord): boolean {
+  if (Boolean(order.providerOrderNumber || order.providerReference)) return true;
+  return (order.logs ?? []).some((l) => l.event === "FULFILLMENT_DISPATCHED");
+}
+
+/**
+ * Check previous unresolved/stuck orders so orders that failed without reaching the provider
+ * accurately show FAILED, while orders successfully placed on the provider show PENDING
+ * (awaiting provider delivery webhook).
+ */
+export async function reconcilePreviousOrders(ordersInput?: OrderRecord[]): Promise<void> {
+  const orders = ordersInput ?? (await getAdminOrders());
+  const now = Date.now();
+  let paystackChecks = 0;
+
+  for (const o of orders) {
+    if (o.status === "DELIVERED" || o.status === "CANCELLED") continue;
+
+    const createdMs = Date.parse(o.createdAt);
+    const ageMs = Number.isFinite(createdMs) ? now - createdMs : 0;
+
+    // 1. Check stale or missed PENDING_PAYMENT orders
+    if (o.status === "PENDING_PAYMENT") {
+      if (o.paymentGateway === "paystack" && ageMs > 90_000 && paystackChecks < 12) {
+        paystackChecks++;
+        await verifyAndSyncOrderPayment(o.reference).catch(() => {});
+        const refreshed = await getOrderByReference(o.reference);
+        if (refreshed && refreshed.status !== "PENDING_PAYMENT") continue;
+      }
+
+      const expireAfterMs = o.paymentGateway === "mock" ? 5 * 60_000 : 15 * 60_000;
+      if (ageMs > expireAfterMs) {
+        await updateOrderRecord(
+          o.reference,
+          {
+            status: "FAILED",
+            providerStatus: "FAILED",
+            failureReason: o.failureReason || "Payment was not completed before timeout.",
+            customerMessage: "Payment was not completed for this order.",
+          },
+          {
+            event: "ORDER_EXPIRED_UNPAID",
+            details: "No confirmed payment received and no order was placed with provider.",
+          }
+        );
+      }
+      continue;
+    }
+
+    const placed = hasSuccessfulProviderPlacement(o);
+    const hasFailureLog = (o.logs ?? []).some((l) => FAILURE_LOG_EVENTS.has(l.event));
+
+    // 2. Paid/Queued/Pending orders -> ensure accurately classified
+    if (o.status === "DELIVERING" || o.status === "PAID" || o.status === "QUEUED") {
+      if (!o.paidAt || (!placed && hasFailureLog)) {
+        await updateOrderRecord(
+          o.reference,
+          {
+            status: "FAILED",
+            providerStatus: "FAILED",
+            failureReason: o.failureReason || "Order placement did not reach provider.",
+            customerMessage: "We could not complete order placement with the provider.",
+          },
+          {
+            event: "RECONCILE_MARKED_FAILED",
+            details: "Previous order had no successful provider placement and was marked FAILED.",
+          }
+        );
+        continue;
+      }
+
+      if (placed) {
+        const cleanProviderStatus =
+          !o.providerStatus ||
+          o.providerStatus === "ERROR" ||
+          o.providerStatus === "Order placed successfully"
+            ? "PENDING"
+            : o.providerStatus;
+        if (o.status !== "DELIVERING" || cleanProviderStatus !== o.providerStatus) {
+          await updateOrderRecord(o.reference, {
+            status: "DELIVERING",
+            providerStatus: cleanProviderStatus,
+            customerMessage: "Order placed with provider — waiting for bundle delivery.",
+          });
+        }
+        continue;
+      }
+
+      // Stuck in PAID or mid-dispatch DELIVERING without a provider reference/orderNumber
+      const dispatchAgeMs = Date.parse(o.dispatchedAt || o.paidAt || o.createdAt);
+      const staleWithoutPlacement =
+        Number.isFinite(dispatchAgeMs) && now - dispatchAgeMs > 2 * 60_000;
+
+      if (o.status === "DELIVERING" && staleWithoutPlacement) {
+        await updateOrderRecord(
+          o.reference,
+          {
+            status: "FAILED",
+            providerStatus: "FAILED",
+            failureReason:
+              o.failureReason || "Order dispatch did not receive a provider confirmation.",
+            customerMessage: "Order placement failed before reaching provider.",
+          },
+          {
+            event: "RECONCILE_MARKED_FAILED",
+            details: "Order stayed in dispatch > 2m with no provider reference or orderNumber.",
+          }
+        );
+      } else if (o.status === "PAID" && !o.deliveryDispatched && staleWithoutPlacement) {
+        await fulfillOrder(o.reference, false).catch(() => {});
+      }
+      continue;
+    }
+
+    // 3. Previously FAILED orders that actually had a valid provider placement and no provider failure
+    if (
+      o.status === "FAILED" &&
+      placed &&
+      o.providerStatus !== "FAILED" &&
+      o.providerStatus !== "CANCELLED" &&
+      o.providerRefundStatus !== "REFUNDED"
+    ) {
+      await updateOrderRecord(
+        o.reference,
+        {
+          status: "DELIVERING",
+          providerStatus:
+            !o.providerStatus || o.providerStatus === "ERROR" ? "PENDING" : o.providerStatus,
+          customerMessage: "Order placed with provider — waiting for bundle delivery.",
+        },
+        {
+          event: "RECONCILE_RESTORED_PENDING",
+          details:
+            "Previous order has valid provider reference/orderNumber; restored to PENDING while awaiting provider delivery.",
+        }
+      );
+    }
+  }
+}
+
+/**
+ * Record a customer support issue report when bundle has not been received after waiting.
+ */
+export async function reportOrderSupportIssue(
+  orderRef: string,
+  note?: string
+): Promise<{ ok: boolean; status: number; message: string; supportReportedAt?: string }> {
+  const order = await getOrderByReference(orderRef);
+  if (!order) {
+    return { ok: false, status: 404, message: "Order not found." };
+  }
+
+  if (order.status === "PENDING_PAYMENT" && !order.paidAt) {
     return {
       ok: false,
-      status: order.status,
-      message: "Order has no confirmed payment yet and cannot be marked delivered.",
+      status: 400,
+      message: "Payment for this order has not been confirmed yet.",
     };
   }
 
-  let targetOrder = order;
-  if (order.status !== "DELIVERED") {
-    const updated = await updateOrderRecord(
-      order.reference,
-      {
-        status: "DELIVERED",
-        providerStatus: "SUCCESSFUL",
-        fulfilledAt: order.fulfilledAt ?? new Date().toISOString(),
-        isStuck: false,
-        needsAdminAttention: false,
-        flagReason: null,
-        customerMessage: "Your data bundle has been delivered!",
-      },
-      {
-        event: "ADMIN_MARK_DELIVERED",
-        details: note,
-      }
-    );
-    if (updated) targetOrder = updated;
-  }
+  const cleanNote = (note ?? "").trim().slice(0, 400);
+  const now = new Date().toISOString();
+  const reportText =
+    cleanNote || "Customer reported bundle has not been received after waiting.";
 
-  const smsRes = await sendOrderDeliverySms(targetOrder, false);
-  const smsSuffix = smsRes.skipped
-    ? smsRes.ok
-      ? " (delivery SMS was already sent)"
-      : ` (delivery SMS skipped: ${smsRes.message})`
-    : smsRes.ok
-    ? " and delivery SMS sent"
-    : ` (delivery SMS failed: ${smsRes.message})`;
+  await updateOrderRecord(
+    order.reference,
+    {
+      supportReported: true,
+      supportReportedAt: now,
+      supportMessage: reportText,
+      supportResolvedAt: null,
+      needsAdminAttention: true,
+      flagReason: `Support report: ${reportText}`,
+    },
+    {
+      event: "CUSTOMER_SUPPORT_REPORTED",
+      details: reportText,
+    }
+  );
 
   return {
     ok: true,
-    status: "DELIVERED",
-    message: `Order marked DELIVERED${smsSuffix}.`,
+    status: 200,
+    supportReportedAt: now,
+    message: "Your report has been sent to support and flagged for our team.",
   };
+}
+
+/**
+ * Mark a customer support report as resolved on the Admin side.
+ */
+export async function resolveOrderSupportReport(
+  orderRef: string,
+  note = "Support report reviewed and resolved by administrator"
+): Promise<{ ok: boolean; message: string }> {
+  const order = await getOrderByReference(orderRef);
+  if (!order) return { ok: false, message: "Order not found." };
+
+  const now = new Date().toISOString();
+  await updateOrderRecord(
+    order.reference,
+    {
+      supportResolvedAt: now,
+      needsAdminAttention: false,
+      flagReason: null,
+    },
+    {
+      event: "ADMIN_SUPPORT_RESOLVED",
+      details: note,
+    }
+  );
+
+  return { ok: true, message: "Customer support report marked as resolved." };
 }
 
 /**
@@ -555,7 +728,7 @@ export async function fulfillOrder(orderRef: string, allowRetryFromFailed = fals
         providerStatus: result.message || "PROCESSING",
         providerOrderNumber: result.orderNumber ?? order.providerOrderNumber,
         providerReference: result.reference ?? order.providerReference,
-        customerMessage: "Your data bundle is being processed and will arrive shortly.",
+        customerMessage: "Order placed with provider — waiting for bundle delivery.",
       },
       {
         event: "FULFILLMENT_DISPATCHED",
