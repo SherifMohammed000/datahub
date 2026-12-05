@@ -5,11 +5,16 @@ import {
   getRecentProviderCallLogs,
   getAdminOrders,
   flagStuckOrders,
+  saveSmsSettings,
   updateProviderState,
 } from "@/lib/firestore";
 import { getProviderRateLimitUsage } from "@/lib/rate-limit-provider";
 import { getProvider } from "@/lib/providers";
-import { getMnotifyStatusSummary, sendMnotifySms } from "@/lib/notifications/mnotify";
+import {
+  checkMnotifySenderStatus,
+  getMnotifyStatusSummary,
+  sendMnotifySms,
+} from "@/lib/notifications/mnotify";
 import { getWebhookSecret } from "@/lib/datahub-webhook";
 import { reconcilePreviousOrders } from "@/lib/order-service";
 
@@ -94,7 +99,7 @@ export async function GET(req: NextRequest) {
         webhookUrl,
         baseWebhookUrl,
       },
-      mnotifyStatus: getMnotifyStatusSummary(),
+      mnotifyStatus: await getMnotifyStatusSummary(),
     });
   } catch (err) {
     console.error("[api/admin/provider]", err);
@@ -118,8 +123,36 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
 
+    if (body.action === "save_sender_id") {
+      const rawSender = String(body.senderId ?? "").trim().slice(0, 11);
+      await saveSmsSettings(rawSender || null);
+      const statusCheck = await checkMnotifySenderStatus(rawSender || undefined);
+      const summary = await getMnotifyStatusSummary();
+
+      return NextResponse.json({
+        success: true,
+        sender: summary.sender,
+        senderApproved: statusCheck.ok,
+        message: rawSender
+          ? `Saved Sender ID "${summary.sender}". ${statusCheck.message}`
+          : `Cleared custom override; reverted to "${summary.sender}". ${statusCheck.message}`,
+      });
+    }
+
+    if (body.action === "check_sender_status") {
+      const candidate = body.senderId ? String(body.senderId).trim().slice(0, 11) : undefined;
+      const check = await checkMnotifySenderStatus(candidate);
+      return NextResponse.json({
+        success: check.ok,
+        sender: check.sender,
+        senderStatus: check.senderStatus,
+        message: check.message,
+      });
+    }
+
     if (body.action === "test_sms") {
       const phone = String(body.phone ?? "").trim();
+      const senderOverride = body.senderId ? String(body.senderId).trim().slice(0, 11) : undefined;
       const brand = (process.env.NEXT_PUBLIC_BRAND_NAME ?? "MashaHub").trim() || "MashaHub";
       const message =
         String(body.message ?? "").trim() ||
@@ -129,6 +162,7 @@ export async function POST(req: NextRequest) {
         recipients: [phone],
         message,
         stageLabel: "TEST",
+        senderOverride,
       });
 
       return NextResponse.json(

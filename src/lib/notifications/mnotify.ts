@@ -1,6 +1,7 @@
 import { cleanPhone, maskPhone, maskSecret } from "@/lib/phone";
 import {
   claimOrderSmsNotification,
+  getSmsSettings,
   recordProviderCallLog,
   releaseOrderSmsClaim,
   updateOrderRecord,
@@ -19,39 +20,138 @@ export interface MnotifySmsResult {
   message: string;
 }
 
-function getMnotifyConfig() {
+function getEnvMnotifyConfig() {
   const apiKey = (process.env.MNOTIFY_API_KEY ?? "").trim();
   const baseUrl = (process.env.MNOTIFY_BASE_URL ?? DEFAULT_BASE_URL)
     .trim()
     .replace(/\/+$/, "");
-  const rawSender = (
+  const rawEnvSender = (
     process.env.MNOTIFY_SENDER_ID ??
     process.env.NEXT_PUBLIC_BRAND_NAME ??
     "MashaHub"
   ).trim();
-  // mNotify Sender ID max length is 11 characters
-  const sender = (rawSender || "MashaHub").slice(0, 11);
+  const envSender = (rawEnvSender || "MashaHub").slice(0, 11);
   const timeoutMs = Math.max(
     1000,
     Number(process.env.MNOTIFY_TIMEOUT_MS ?? DEFAULT_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS
   );
   const brandName = (process.env.NEXT_PUBLIC_BRAND_NAME ?? "MashaHub").trim() || "MashaHub";
 
-  return { apiKey, baseUrl, sender, timeoutMs, brandName };
+  return { apiKey, baseUrl, envSender, timeoutMs, brandName };
+}
+
+async function getResolvedMnotifyConfig(senderOverride?: string) {
+  const envCfg = getEnvMnotifyConfig();
+  const explicitOverride = senderOverride?.trim();
+  if (explicitOverride) {
+    return {
+      ...envCfg,
+      sender: explicitOverride.slice(0, 11),
+      hasOverride: true,
+    };
+  }
+
+  const saved = await getSmsSettings();
+  const savedSender = saved?.senderId?.trim();
+  return {
+    ...envCfg,
+    sender: (savedSender || envCfg.envSender).slice(0, 11),
+    hasOverride: Boolean(savedSender),
+  };
 }
 
 export function isMnotifyConfigured(): boolean {
-  return getMnotifyConfig().apiKey.length > 0;
+  return getEnvMnotifyConfig().apiKey.length > 0;
 }
 
-export function getMnotifyStatusSummary() {
-  const { apiKey, baseUrl, sender } = getMnotifyConfig();
+export async function getMnotifyStatusSummary() {
+  const { apiKey, baseUrl, sender, envSender, hasOverride } =
+    await getResolvedMnotifyConfig();
   return {
     configured: apiKey.length > 0,
     baseUrl,
     sender,
+    envSender,
+    hasOverride,
     maskedApiKey: maskSecret(apiKey),
   };
+}
+
+/**
+ * Query mNotify v2 /api/senderid/status to check whether a Sender ID is approved on the key's account.
+ */
+export async function checkMnotifySenderStatus(senderOverride?: string): Promise<{
+  ok: boolean;
+  sender: string;
+  senderStatus?: string;
+  message: string;
+}> {
+  const { apiKey, baseUrl, sender, timeoutMs } = await getResolvedMnotifyConfig(senderOverride);
+  if (!apiKey) {
+    return {
+      ok: false,
+      sender,
+      message: "MNOTIFY_API_KEY is not configured on the server.",
+    };
+  }
+
+  const url = `${baseUrl}/api/senderid/status?key=${encodeURIComponent(apiKey)}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ sender_name: sender }),
+      signal: controller.signal,
+    });
+
+    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    const summary =
+      data?.summary && typeof data.summary === "object"
+        ? (data.summary as Record<string, unknown>)
+        : null;
+    const senderStatus =
+      typeof summary?.status === "string"
+        ? summary.status
+        : typeof data?.status === "string"
+        ? data.status
+        : undefined;
+    const msg =
+      typeof data?.message === "string" && data.message.trim()
+        ? data.message
+        : `HTTP ${res.status}`;
+    const isApproved =
+      res.ok &&
+      (String(data?.code ?? "") === "2000" ||
+        String(senderStatus ?? "").toLowerCase() === "approved");
+
+    return {
+      ok: isApproved,
+      sender,
+      senderStatus,
+      message: `mNotify Sender "${sender}" check (HTTP ${res.status}${
+        senderStatus ? `, status: ${senderStatus}` : ""
+      }): ${msg}`,
+    };
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === "AbortError";
+    return {
+      ok: false,
+      sender,
+      message: isAbort
+        ? `mNotify status check timed out after ${timeoutMs}ms`
+        : err instanceof Error
+        ? `mNotify error: ${err.message}`
+        : "Network error checking mNotify sender status",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -63,8 +163,11 @@ export async function sendMnotifySms(params: {
   message: string;
   orderReference?: string | null;
   stageLabel?: string;
+  senderOverride?: string;
 }): Promise<MnotifySmsResult> {
-  const { apiKey, baseUrl, sender, timeoutMs } = getMnotifyConfig();
+  const { apiKey, baseUrl, sender, timeoutMs } = await getResolvedMnotifyConfig(
+    params.senderOverride
+  );
   const normalizedRecipients = Array.from(
     new Set(
       params.recipients
@@ -242,7 +345,7 @@ export function buildOrderSmsMessage(
   order: OrderRecord,
   stage: "purchase" | "delivery"
 ): string {
-  const { brandName } = getMnotifyConfig();
+  const { brandName } = getEnvMnotifyConfig();
   if (stage === "purchase") {
     return `${brandName}: Payment of GHS ${order.amountGhs.toFixed(
       2
@@ -264,12 +367,13 @@ async function dispatchOrderStageSms(
   const message = buildOrderSmsMessage(order, stage);
 
   if (!isMnotifyConfigured()) {
+    const { sender } = await getResolvedMnotifyConfig();
     const msg = "MNOTIFY_API_KEY is not configured on the server.";
     await Promise.all([
       recordProviderCallLog({
         orderReference: order.reference,
         endpoint: "/sms/quick",
-        networkKey: getMnotifyConfig().sender,
+        networkKey: sender,
         maskedPhone: maskPhone(targetPhone),
         maskedApiKey: "(unset)",
         httpStatus: 0,

@@ -126,6 +126,8 @@ interface ProviderToolsData {
     configured: boolean;
     baseUrl: string;
     sender: string;
+    envSender?: string;
+    hasOverride?: boolean;
     maskedApiKey: string;
   };
 }
@@ -169,6 +171,8 @@ export default function AdminDashboardPage() {
   const [submittingBeneficiaries, setSubmittingBeneficiaries] = useState(false);
   const [testSmsPhone, setTestSmsPhone] = useState("");
   const [sendingTestSms, setSendingTestSms] = useState(false);
+  const [senderIdInput, setSenderIdInput] = useState("");
+  const [savingSenderId, setSavingSenderId] = useState(false);
 
   const fetchOrders = useCallback(async () => {
     setLoadingOrders(true);
@@ -224,7 +228,10 @@ export default function AdminDashboardPage() {
         return;
       }
       const data = await res.json();
-      if (data.success) setProviderData(data);
+      if (data.success) {
+        setProviderData(data);
+        setSenderIdInput((prev) => prev || data.mnotifyStatus?.sender || "");
+      }
     } catch {
       //
     } finally {
@@ -310,6 +317,35 @@ export default function AdminDashboardPage() {
     }
   };
 
+  const handleSaveSenderId = async (checkOnly = false) => {
+    setSavingSenderId(true);
+    setActionFeedback("");
+    try {
+      const res = await fetch("/api/admin/provider", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: checkOnly ? "check_sender_status" : "save_sender_id",
+          senderId: senderIdInput.trim(),
+        }),
+      });
+      const data = await res.json();
+      setActionFeedback(
+        data.message || data.error || (res.ok ? "Sender updated." : "Sender check failed.")
+      );
+      if (!checkOnly && res.ok && data.sender) {
+        setSenderIdInput(data.sender);
+      }
+      if (activeTab === "provider") {
+        await fetchProviderTools();
+      }
+    } catch {
+      setActionFeedback("Failed to update or check mNotify Sender ID.");
+    } finally {
+      setSavingSenderId(false);
+    }
+  };
+
   const handleSendTestSms = async () => {
     if (!testSmsPhone.trim()) {
       setActionFeedback("Enter a 10-digit Ghana phone number to test mNotify SMS.");
@@ -321,7 +357,11 @@ export default function AdminDashboardPage() {
       const res = await fetch("/api/admin/provider", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "test_sms", phone: testSmsPhone.trim() }),
+        body: JSON.stringify({
+          action: "test_sms",
+          phone: testSmsPhone.trim(),
+          senderId: senderIdInput.trim() || undefined,
+        }),
       });
       const data = await res.json();
       setActionFeedback(
@@ -1254,7 +1294,7 @@ export default function AdminDashboardPage() {
                       mNotify SMS Notifications
                     </h2>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Sender ID must be approved on your mNotify account or messages will be rejected.
+                      Sender ID is case-sensitive and must match an approved Sender ID under the mNotify account for your API key.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-[11px]">
@@ -1270,10 +1310,38 @@ export default function AdminDashboardPage() {
                         : "MNOTIFY_API_KEY Missing"}
                     </span>
                     <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 font-mono font-bold">
-                      Sender: {providerData.mnotifyStatus?.sender || "MashaHub"}
+                      Active Sender: {providerData.mnotifyStatus?.sender || "MashaHub"}
                     </span>
                   </div>
                 </div>
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    maxLength={11}
+                    value={senderIdInput}
+                    onChange={(e) => setSenderIdInput(e.target.value)}
+                    placeholder="Approved Sender ID (max 11 chars, exact casing)"
+                    className="flex-1 px-4 py-2.5 text-base sm:text-sm rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-blue-500 font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleSaveSenderId(false)}
+                    disabled={savingSenderId || !providerData.mnotifyStatus?.configured}
+                    className="min-h-[44px] px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold rounded-xl transition-colors disabled:opacity-50 shrink-0"
+                  >
+                    {savingSenderId ? "Checking..." : "Save Sender ID"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSaveSenderId(true)}
+                    disabled={savingSenderId || !providerData.mnotifyStatus?.configured}
+                    className="min-h-[44px] px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold rounded-xl transition-colors disabled:opacity-50 shrink-0"
+                  >
+                    Check Status
+                  </button>
+                </div>
+
                 <div className="flex flex-col sm:flex-row gap-2">
                   <input
                     type="tel"

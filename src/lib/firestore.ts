@@ -531,6 +531,35 @@ export async function saveAdminCredentials(
   return next;
 }
 
+export interface SmsSettingsRecord {
+  senderId?: string | null;
+  updatedAt?: string;
+}
+
+export async function getSmsSettings(): Promise<SmsSettingsRecord | null> {
+  try {
+    const db = getFirestoreDb();
+    const snap = await db.collection("admin_config").doc("sms").get();
+    if (!snap.exists) return null;
+    return snap.data() as SmsSettingsRecord;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveSmsSettings(
+  senderId: string | null
+): Promise<SmsSettingsRecord> {
+  const db = getFirestoreDb();
+  const clean = senderId ? senderId.trim().slice(0, 11) : null;
+  const next: SmsSettingsRecord = {
+    senderId: clean || null,
+    updatedAt: new Date().toISOString(),
+  };
+  await db.collection("admin_config").doc("sms").set(next, { merge: true });
+  return next;
+}
+
 export async function getPasswordResetToken(
   tokenId: string
 ): Promise<PasswordResetTokenRecord | null> {
