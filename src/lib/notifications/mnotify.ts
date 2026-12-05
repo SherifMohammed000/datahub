@@ -1,6 +1,8 @@
-import { cleanPhone, maskPhone } from "@/lib/phone";
+import { cleanPhone, maskPhone, maskSecret } from "@/lib/phone";
 import {
   claimOrderSmsNotification,
+  recordProviderCallLog,
+  releaseOrderSmsClaim,
   updateOrderRecord,
   type OrderRecord,
 } from "@/lib/firestore";
@@ -11,6 +13,7 @@ const DEFAULT_TIMEOUT_MS = 6000;
 export interface MnotifySmsResult {
   ok: boolean;
   skipped?: boolean;
+  httpStatus?: number;
   campaignId?: string;
   creditLeft?: number;
   message: string;
@@ -41,6 +44,16 @@ export function isMnotifyConfigured(): boolean {
   return getMnotifyConfig().apiKey.length > 0;
 }
 
+export function getMnotifyStatusSummary() {
+  const { apiKey, baseUrl, sender } = getMnotifyConfig();
+  return {
+    configured: apiKey.length > 0,
+    baseUrl,
+    sender,
+    maskedApiKey: maskSecret(apiKey),
+  };
+}
+
 /**
  * Send an SMS via mNotify Ghana v2 Quick Send endpoint.
  * Never throws; returns structured result and never exposes the API key.
@@ -48,16 +61,10 @@ export function isMnotifyConfigured(): boolean {
 export async function sendMnotifySms(params: {
   recipients: string[];
   message: string;
+  orderReference?: string | null;
+  stageLabel?: string;
 }): Promise<MnotifySmsResult> {
   const { apiKey, baseUrl, sender, timeoutMs } = getMnotifyConfig();
-  if (!apiKey) {
-    return {
-      ok: false,
-      skipped: true,
-      message: "MNOTIFY_API_KEY is not configured.",
-    };
-  }
-
   const normalizedRecipients = Array.from(
     new Set(
       params.recipients
@@ -65,10 +72,38 @@ export async function sendMnotifySms(params: {
         .filter((p) => p.length === 10 && p.startsWith("0"))
     )
   );
+  const maskedPhone =
+    normalizedRecipients.length > 0 ? maskPhone(normalizedRecipients[0]) : null;
+  const maskedApiKey = maskSecret(apiKey);
+  const started = Date.now();
+
+  if (!apiKey) {
+    const msg = "MNOTIFY_API_KEY is not configured on the server.";
+    await recordProviderCallLog({
+      orderReference: params.orderReference ?? null,
+      endpoint: "/sms/quick",
+      networkKey: sender,
+      maskedPhone,
+      maskedApiKey,
+      httpStatus: 0,
+      success: false,
+      providerStatus: `${params.stageLabel ?? "SMS"}:UNCONFIGURED`,
+      friendlyMessage: "SMS skipped: MNOTIFY_API_KEY missing",
+      internalError: msg,
+      durationMs: 0,
+    });
+    return {
+      ok: false,
+      skipped: true,
+      httpStatus: 0,
+      message: msg,
+    };
+  }
 
   if (normalizedRecipients.length === 0) {
     return {
       ok: false,
+      httpStatus: 400,
       message: "No valid Ghana phone number for SMS notification.",
     };
   }
@@ -89,64 +124,195 @@ export async function sendMnotifySms(params: {
         sender,
         message: params.message,
         is_schedule: false,
+        schedule_date: "",
       }),
       signal: controller.signal,
     });
 
-    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-    const code = data?.code !== undefined ? String(data.code) : "";
+    const rawText = await res.text().catch(() => "");
+    let data: Record<string, unknown> | null = null;
+    try {
+      data = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : null;
+    } catch {
+      data = null;
+    }
+
+    const code = data?.code !== undefined && data?.code !== null ? String(data.code) : "";
     const status = typeof data?.status === "string" ? data.status.toLowerCase() : "";
-    const msg = typeof data?.message === "string" ? data.message : `HTTP ${res.status}`;
+    const errDetails =
+      data?.errors !== undefined
+        ? JSON.stringify(data.errors)
+        : typeof data?.error === "string"
+        ? data.error
+        : "";
+    const msg =
+      typeof data?.message === "string" && data.message.trim()
+        ? data.message
+        : errDetails || rawText.slice(0, 180) || `HTTP ${res.status}`;
     const summary =
       data?.summary && typeof data.summary === "object"
         ? (data.summary as Record<string, unknown>)
         : null;
+    const durationMs = Date.now() - started;
 
     if (res.ok && (code === "2000" || status === "success")) {
+      const campaignId = summary?._id ? String(summary._id) : undefined;
+      const creditLeft =
+        typeof summary?.credit_left === "number" ? summary.credit_left : undefined;
+
+      await recordProviderCallLog({
+        orderReference: params.orderReference ?? null,
+        endpoint: "/sms/quick",
+        networkKey: sender,
+        maskedPhone,
+        maskedApiKey,
+        httpStatus: res.status,
+        success: true,
+        providerStatus: `${params.stageLabel ?? "SMS"}:SENT`,
+        friendlyMessage: `SMS sent via ${sender}${creditLeft !== undefined ? ` (credit=${creditLeft})` : ""}`,
+        internalError: null,
+        durationMs,
+      });
+
       return {
         ok: true,
-        campaignId: summary?._id ? String(summary._id) : undefined,
-        creditLeft:
-          typeof summary?.credit_left === "number" ? summary.credit_left : undefined,
+        httpStatus: res.status,
+        campaignId,
+        creditLeft,
         message: msg,
       };
     }
 
+    const errorMessage = `mNotify error (HTTP ${res.status}${code ? `, code ${code}` : ""}, sender "${sender}"): ${msg}${
+      errDetails && errDetails !== msg ? ` (${errDetails})` : ""
+    }`;
+
+    await recordProviderCallLog({
+      orderReference: params.orderReference ?? null,
+      endpoint: "/sms/quick",
+      networkKey: sender,
+      maskedPhone,
+      maskedApiKey,
+      httpStatus: res.status,
+      success: false,
+      providerStatus: `${params.stageLabel ?? "SMS"}:ERROR`,
+      friendlyMessage: `SMS failed via ${sender}`,
+      internalError: errorMessage,
+      durationMs,
+    });
+
     return {
       ok: false,
-      message: `mNotify error (HTTP ${res.status}${code ? `, code ${code}` : ""}): ${msg}`,
+      httpStatus: res.status,
+      message: errorMessage,
     };
   } catch (err) {
     const isAbort = err instanceof Error && err.name === "AbortError";
+    const errMsg = isAbort
+      ? `mNotify request timed out after ${timeoutMs}ms`
+      : err instanceof Error
+      ? `mNotify network error: ${err.message}`
+      : "Network error communicating with mNotify";
+
+    await recordProviderCallLog({
+      orderReference: params.orderReference ?? null,
+      endpoint: "/sms/quick",
+      networkKey: sender,
+      maskedPhone,
+      maskedApiKey,
+      httpStatus: 0,
+      success: false,
+      providerStatus: isAbort ? "TIMEOUT" : "NETWORK_ERROR",
+      friendlyMessage: "Network error sending SMS via mNotify",
+      internalError: errMsg,
+      durationMs: Date.now() - started,
+    });
+
     return {
       ok: false,
-      message: isAbort
-        ? `mNotify request timed out after ${timeoutMs}ms`
-        : "Network error communicating with mNotify",
+      httpStatus: 0,
+      message: errMsg,
     };
   } finally {
     clearTimeout(timer);
   }
 }
 
+export function buildOrderSmsMessage(
+  order: OrderRecord,
+  stage: "purchase" | "delivery"
+): string {
+  const { brandName } = getMnotifyConfig();
+  if (stage === "purchase") {
+    return `${brandName}: Payment of GHS ${order.amountGhs.toFixed(
+      2
+    )} confirmed for ${order.bundleName} (${order.networkName}) to ${
+      order.recipientPhone
+    }. Ref: ${order.reference}. Delivery is being processed.`;
+  }
+  return `${brandName}: Your ${order.bundleName} (${order.networkName}) data bundle for ${order.recipientPhone} has been delivered! Ref: ${order.reference}. Thank you for choosing ${brandName}.`;
+}
+
 async function dispatchOrderStageSms(
   order: OrderRecord,
   stage: "purchase" | "delivery",
-  message: string
-): Promise<void> {
-  if (!isMnotifyConfigured()) return;
-
-  const claimed = await claimOrderSmsNotification(order.reference, stage);
-  if (!claimed) return;
-
-  const targetPhone = order.customerPhone || order.recipientPhone;
+  forceResend = false
+): Promise<MnotifySmsResult> {
   const label = stage === "purchase" ? "Purchase" : "Delivery";
   const prefix = stage === "purchase" ? "SMS_PURCHASE" : "SMS_DELIVERY";
+  const targetPhone = order.customerPhone || order.recipientPhone;
+  const message = buildOrderSmsMessage(order, stage);
+
+  if (!isMnotifyConfigured()) {
+    const msg = "MNOTIFY_API_KEY is not configured on the server.";
+    await Promise.all([
+      recordProviderCallLog({
+        orderReference: order.reference,
+        endpoint: "/sms/quick",
+        networkKey: getMnotifyConfig().sender,
+        maskedPhone: maskPhone(targetPhone),
+        maskedApiKey: "(unset)",
+        httpStatus: 0,
+        success: false,
+        providerStatus: `${stage.toUpperCase()}:UNCONFIGURED`,
+        friendlyMessage: `${label} SMS skipped (MNOTIFY_API_KEY missing)`,
+        internalError: msg,
+        durationMs: 0,
+      }),
+      updateOrderRecord(
+        order.reference,
+        {},
+        {
+          event: `${prefix}_SKIPPED`,
+          details: `${label} SMS not sent: MNOTIFY_API_KEY is not configured.`,
+        }
+      ).catch(() => {}),
+    ]);
+    return { ok: false, skipped: true, message: msg };
+  }
+
+  if (!forceResend) {
+    const claimed = await claimOrderSmsNotification(order.reference, stage);
+    if (!claimed) {
+      return { ok: true, skipped: true, message: `${label} SMS already sent.` };
+    }
+  }
 
   const res = await sendMnotifySms({
     recipients: [targetPhone],
     message,
+    orderReference: order.reference,
+    stageLabel: stage.toUpperCase(),
   });
+
+  if (!res.ok) {
+    await releaseOrderSmsClaim(order.reference, stage).catch(() => {});
+  } else if (forceResend) {
+    const field = stage === "purchase" ? "purchaseSmsSentAt" : "deliverySmsSentAt";
+    await updateOrderRecord(order.reference, { [field]: new Date().toISOString() }).catch(
+      () => {}
+    );
+  }
 
   await updateOrderRecord(
     order.reference,
@@ -162,28 +328,26 @@ async function dispatchOrderStageSms(
   ).catch((err) => {
     console.error(`[mnotify ${stage} sms log error]`, err);
   });
+
+  return res;
 }
 
 /**
  * Send best-effort, idempotent purchase confirmation SMS when customer payment is confirmed.
  */
-export async function sendOrderPurchaseSms(order: OrderRecord): Promise<void> {
-  const { brandName } = getMnotifyConfig();
-  const message = `${brandName}: Payment of GHS ${order.amountGhs.toFixed(
-    2
-  )} confirmed for ${order.bundleName} (${order.networkName}) to ${
-    order.recipientPhone
-  }. Ref: ${order.reference}. Delivery is being processed.`;
-
-  await dispatchOrderStageSms(order, "purchase", message);
+export async function sendOrderPurchaseSms(
+  order: OrderRecord,
+  forceResend = false
+): Promise<MnotifySmsResult> {
+  return dispatchOrderStageSms(order, "purchase", forceResend);
 }
 
 /**
  * Send best-effort, idempotent delivery confirmation SMS when bundle is received from data provider.
  */
-export async function sendOrderDeliverySms(order: OrderRecord): Promise<void> {
-  const { brandName } = getMnotifyConfig();
-  const message = `${brandName}: Your ${order.bundleName} (${order.networkName}) data bundle for ${order.recipientPhone} has been delivered! Ref: ${order.reference}. Thank you for choosing ${brandName}.`;
-
-  await dispatchOrderStageSms(order, "delivery", message);
+export async function sendOrderDeliverySms(
+  order: OrderRecord,
+  forceResend = false
+): Promise<MnotifySmsResult> {
+  return dispatchOrderStageSms(order, "delivery", forceResend);
 }

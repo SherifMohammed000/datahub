@@ -624,10 +624,12 @@ export const datahubGhProvider: DataProvider = {
         const remoteStatus = String(data.data?.status ?? "PROCESSING").toUpperCase();
         const isCompleted = remoteStatus === "SUCCESSFUL" || remoteStatus === "COMPLETED";
         const providerRef = data.data?.reference ? String(data.data.reference) : orderRef;
-        const orderNumber =
+        const rawOrderNum =
           data.data?.orderNumber !== undefined && data.data?.orderNumber !== null
-            ? String(data.data.orderNumber)
+            ? String(data.data.orderNumber).trim()
             : null;
+        const parsedRefOrderNum = providerRef.match(/(?:^|_)(?:ORDER|GN)_(\d+)(?:_|$)/i)?.[1] ?? null;
+        const orderNumber = rawOrderNum || parsedRefOrderNum;
 
         await recordProviderCallLog({
           orderReference: orderRef,

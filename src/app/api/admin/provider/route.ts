@@ -8,10 +8,11 @@ import {
 } from "@/lib/firestore";
 import { getProviderRateLimitUsage } from "@/lib/rate-limit-provider";
 import { getProvider } from "@/lib/providers";
+import { getMnotifyStatusSummary, sendMnotifySms } from "@/lib/notifications/mnotify";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   if (!(await isAdmin())) {
     return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
   }
@@ -41,6 +42,14 @@ export async function GET() {
     );
 
     const provider = getProvider();
+    const webhookSecret = (process.env.DATAHUB_WEBHOOK_SECRET ?? "").trim();
+    const proto = req.headers.get("x-forwarded-proto") ?? "https";
+    const host = req.headers.get("host") ?? "your-domain.com";
+    const origin = `${proto}://${host}`;
+    const baseWebhookUrl = `${origin}/api/webhooks/datahubgh`;
+    const webhookUrl = webhookSecret
+      ? `${baseWebhookUrl}/${webhookSecret}`
+      : `${baseWebhookUrl}/<SET_DATAHUB_WEBHOOK_SECRET>`;
 
     return NextResponse.json({
       success: true,
@@ -56,6 +65,12 @@ export async function GET() {
         beneficiaryEndpointConfigured: Boolean(provider.submitBeneficiary),
         providerRefundConfigured: Boolean(provider.refundOrder),
       },
+      webhookConfig: {
+        configured: Boolean(webhookSecret),
+        webhookUrl,
+        baseWebhookUrl,
+      },
+      mnotifyStatus: getMnotifyStatusSummary(),
     });
   } catch (err) {
     console.error("[api/admin/provider]", err);
@@ -68,7 +83,8 @@ export async function GET() {
 
 /**
  * POST /api/admin/provider
- * Submit up to 30 Ghana phone numbers to DataHubGH POST /beneficiaries.
+ * - action === "test_sms": Send a live test SMS via mNotify Ghana v2
+ * - default: Submit up to 30 Ghana phone numbers to DataHubGH POST /beneficiaries
  */
 export async function POST(req: NextRequest) {
   if (!(await isAdmin())) {
@@ -77,6 +93,35 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json();
+
+    if (body.action === "test_sms") {
+      const phone = String(body.phone ?? "").trim();
+      const brand = (process.env.NEXT_PUBLIC_BRAND_NAME ?? "MashaHub").trim() || "MashaHub";
+      const message =
+        String(body.message ?? "").trim() ||
+        `${brand}: Test SMS notification from Admin Provider Tools.`;
+
+      const res = await sendMnotifySms({
+        recipients: [phone],
+        message,
+        stageLabel: "TEST",
+      });
+
+      return NextResponse.json(
+        {
+          success: res.ok,
+          message: res.ok
+            ? `Test SMS accepted by mNotify${
+                res.creditLeft !== undefined ? ` (credit left: ${res.creditLeft})` : ""
+              }.`
+            : res.message,
+          creditLeft: res.creditLeft,
+          campaignId: res.campaignId,
+        },
+        { status: res.ok ? 200 : res.httpStatus && res.httpStatus >= 400 ? res.httpStatus : 400 }
+      );
+    }
+
     const rawInput = body.numbers;
     const rawList = Array.isArray(rawInput)
       ? rawInput.map(String)
@@ -105,7 +150,7 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     console.error("[api/admin/provider POST]", err);
     return NextResponse.json(
-      { success: false, error: "Failed to submit beneficiaries." },
+      { success: false, error: "Provider tools request failed." },
       { status: 500 }
     );
   }

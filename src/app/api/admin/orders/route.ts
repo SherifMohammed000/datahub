@@ -4,8 +4,10 @@ import { getAdminOrders, flagStuckOrders } from "@/lib/firestore";
 import {
   fulfillOrder,
   markCustomerManuallyRefunded,
+  markOrderDeliveredByAdmin,
   refundCustomerViaGateway,
   refundProviderViaClient,
+  resendOrderSmsByAdmin,
 } from "@/lib/order-service";
 
 export const dynamic = "force-dynamic";
@@ -52,6 +54,9 @@ export async function GET(req: NextRequest) {
         isStuck: o.isStuck,
         flagReason: o.flagReason,
         failureReason: o.failureReason,
+        purchaseSmsSentAt: o.purchaseSmsSentAt ?? null,
+        deliverySmsSentAt: o.deliverySmsSentAt ?? null,
+        logs: (o.logs ?? []).slice(0, 20),
         createdAt: o.createdAt,
       })),
     });
@@ -65,8 +70,11 @@ export async function GET(req: NextRequest) {
  * POST /api/admin/orders
  * Supported actions:
  * - "retry": Retry delivery for FAILED / QUEUED order (idempotency locked)
+ * - "mark_delivered": Mark paid order DELIVERED & send delivery SMS if not yet sent
+ * - "resend_purchase_sms" / "resend_delivery_sms": Send or resend customer SMS via mNotify
  * - "refund_customer": Refund customer through payment gateway
- * - "refund_provider": Provider wallet refund (disabled/not configured until /refund docs confirmed)
+ * - "mark_customer_refunded": Mark manual customer refund completed
+ * - "refund_provider": Provider wallet self-refund via DataHubGH /refund
  */
 export async function POST(req: NextRequest) {
   const authenticated = await isAdmin();
@@ -81,6 +89,23 @@ export async function POST(req: NextRequest) {
     }
 
     const ref = String(orderId);
+
+    if (action === "mark_delivered") {
+      const res = await markOrderDeliveredByAdmin(ref, reason ? String(reason) : undefined);
+      return NextResponse.json(
+        { success: res.ok, status: res.status, message: res.message },
+        { status: res.ok ? 200 : 400 }
+      );
+    }
+
+    if (action === "resend_purchase_sms" || action === "resend_delivery_sms") {
+      const stage = action === "resend_purchase_sms" ? "purchase" : "delivery";
+      const res = await resendOrderSmsByAdmin(ref, stage);
+      return NextResponse.json(
+        { success: res.ok, message: res.message },
+        { status: res.ok ? 200 : 400 }
+      );
+    }
 
     if (action === "refund_customer") {
       const res = await refundCustomerViaGateway(ref, reason ? String(reason) : undefined);

@@ -6,6 +6,7 @@ import {
   type NetworkRecord,
   type BundleRecord,
 } from "./catalog";
+import { cleanPhone } from "./phone";
 
 export type OrderStatus =
   | "PENDING_PAYMENT"
@@ -584,40 +585,112 @@ export async function getOrderByReference(reference: string): Promise<OrderRecor
   return doc.data() as OrderRecord;
 }
 
+function extractOrderNumFromRef(ref: string | null | undefined): string | null {
+  if (!ref) return null;
+  const m = String(ref).trim().match(/(?:^|_)(?:ORDER|GN)_(\d+)(?:_|$)/i);
+  return m ? m[1] : null;
+}
+
+function normalizeCapacityToken(raw: string | null | undefined): string {
+  return String(raw ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, "")
+    .replace(/GB$/, "");
+}
+
 /**
  * Look up an order for a DataHubGH webhook primarily by data.orderNumber,
- * falling back to data.reference / document ID only if orderNumber is absent or unmatched.
+ * falling back to data.reference, embedded ORDER_<num>_* patterns, or recent active recipient+bundle match.
  */
 export async function findOrderByWebhookIdentifier(
   orderNumber: string | number | null | undefined,
-  providerRef: string | null | undefined
+  providerRef: string | null | undefined,
+  phoneNumber?: string | null,
+  bundleSize?: string | null
 ): Promise<OrderRecord | null> {
   const db = getFirestoreDb();
+  const cleanOrderNum =
+    orderNumber !== null && orderNumber !== undefined && String(orderNumber).trim() !== ""
+      ? String(orderNumber).trim()
+      : extractOrderNumFromRef(providerRef);
 
-  if (orderNumber !== null && orderNumber !== undefined && String(orderNumber).trim() !== "") {
+  if (cleanOrderNum) {
     const snap = await db
       .collection("orders")
-      .where("providerOrderNumber", "==", String(orderNumber))
+      .where("providerOrderNumber", "==", cleanOrderNum)
       .limit(1)
       .get();
     if (!snap.empty) {
       return snap.docs[0].data() as OrderRecord;
     }
+
+    const numericOrderNum = Number(cleanOrderNum);
+    if (Number.isFinite(numericOrderNum)) {
+      const numSnap = await db
+        .collection("orders")
+        .where("providerOrderNumber", "==", numericOrderNum)
+        .limit(1)
+        .get();
+      if (!numSnap.empty) {
+        return numSnap.docs[0].data() as OrderRecord;
+      }
+    }
   }
 
-  if (providerRef) {
+  const cleanRef = providerRef ? String(providerRef).trim() : "";
+  if (cleanRef) {
     const snapRef = await db
       .collection("orders")
-      .where("providerReference", "==", providerRef)
+      .where("providerReference", "==", cleanRef)
       .limit(1)
       .get();
     if (!snapRef.empty) {
       return snapRef.docs[0].data() as OrderRecord;
     }
 
-    const direct = await db.collection("orders").doc(providerRef).get();
+    const direct = await db.collection("orders").doc(cleanRef).get();
     if (direct.exists) {
       return direct.data() as OrderRecord;
+    }
+  }
+
+  // Fallback across recent orders for ref swaps (e.g. ORDER_<num>_* -> GN_<num>_* or manual_*)
+  const recentSnap = await db
+    .collection("orders")
+    .orderBy("createdAt", "desc")
+    .limit(100)
+    .get();
+  const recent = recentSnap.docs.map((d) => d.data() as OrderRecord);
+
+  if (cleanOrderNum) {
+    const byEmbeddedRef = recent.find(
+      (o) =>
+        o.providerOrderNumber === cleanOrderNum ||
+        extractOrderNumFromRef(o.providerReference) === cleanOrderNum ||
+        (o.providerReference ?? "").includes(`_${cleanOrderNum}_`)
+    );
+    if (byEmbeddedRef) return byEmbeddedRef;
+  }
+
+  const cleanRecipient = phoneNumber ? cleanPhone(phoneNumber) : "";
+  if (cleanRecipient.length === 10 && cleanRecipient.startsWith("0")) {
+    const capToken = normalizeCapacityToken(bundleSize);
+    const activeCandidates = recent.filter(
+      (o) =>
+        cleanPhone(o.recipientPhone) === cleanRecipient &&
+        ["DELIVERING", "PAID", "QUEUED", "FAILED"].includes(o.status)
+    );
+    if (capToken) {
+      const exactCap = activeCandidates.find(
+        (o) =>
+          normalizeCapacityToken(o.capacity) === capToken ||
+          normalizeCapacityToken(o.bundleName).includes(capToken)
+      );
+      if (exactCap) return exactCap;
+    }
+    if (activeCandidates.length > 0) {
+      return activeCandidates[0];
     }
   }
 
@@ -706,6 +779,21 @@ export async function claimOrderSmsNotification(
     tx.set(docRef, { [field]: now, updatedAt: now }, { merge: true });
     return true;
   });
+}
+
+/**
+ * Release an SMS claim if mNotify failed so future retries or manual resends can try again.
+ */
+export async function releaseOrderSmsClaim(
+  reference: string,
+  stage: "purchase" | "delivery"
+): Promise<void> {
+  const db = getFirestoreDb();
+  const field = stage === "purchase" ? "purchaseSmsSentAt" : "deliverySmsSentAt";
+  await db
+    .collection("orders")
+    .doc(reference)
+    .set({ [field]: null, updatedAt: new Date().toISOString() }, { merge: true });
 }
 
 export async function updateOrderRecord(

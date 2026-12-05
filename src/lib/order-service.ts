@@ -421,6 +421,85 @@ export async function refundProviderViaClient(
 }
 
 /**
+ * Manually mark a paid order as DELIVERED when confirmed delivered on DataHubGH
+ * (e.g. missed/unconfigured webhook) and trigger delivery SMS if not yet sent.
+ */
+export async function markOrderDeliveredByAdmin(
+  orderRef: string,
+  note = "Confirmed delivered and marked by administrator"
+): Promise<{ ok: boolean; status: string; message: string }> {
+  const order = await getOrderByReference(orderRef);
+  if (!order) return { ok: false, status: "FAILED", message: "Order not found" };
+
+  if (!order.paidAt) {
+    return {
+      ok: false,
+      status: order.status,
+      message: "Order has no confirmed payment yet and cannot be marked delivered.",
+    };
+  }
+
+  let targetOrder = order;
+  if (order.status !== "DELIVERED") {
+    const updated = await updateOrderRecord(
+      order.reference,
+      {
+        status: "DELIVERED",
+        providerStatus: "SUCCESSFUL",
+        fulfilledAt: order.fulfilledAt ?? new Date().toISOString(),
+        isStuck: false,
+        needsAdminAttention: false,
+        flagReason: null,
+        customerMessage: "Your data bundle has been delivered!",
+      },
+      {
+        event: "ADMIN_MARK_DELIVERED",
+        details: note,
+      }
+    );
+    if (updated) targetOrder = updated;
+  }
+
+  const smsRes = await sendOrderDeliverySms(targetOrder, false);
+  const smsSuffix = smsRes.skipped
+    ? smsRes.ok
+      ? " (delivery SMS was already sent)"
+      : ` (delivery SMS skipped: ${smsRes.message})`
+    : smsRes.ok
+    ? " and delivery SMS sent"
+    : ` (delivery SMS failed: ${smsRes.message})`;
+
+  return {
+    ok: true,
+    status: "DELIVERED",
+    message: `Order marked DELIVERED${smsSuffix}.`,
+  };
+}
+
+/**
+ * Manually send or resend purchase/delivery SMS for an order from Admin Inspector.
+ */
+export async function resendOrderSmsByAdmin(
+  orderRef: string,
+  stage: "purchase" | "delivery"
+): Promise<{ ok: boolean; message: string }> {
+  const order = await getOrderByReference(orderRef);
+  if (!order) return { ok: false, message: "Order not found" };
+
+  const res =
+    stage === "purchase"
+      ? await sendOrderPurchaseSms(order, true)
+      : await sendOrderDeliverySms(order, true);
+
+  return {
+    ok: res.ok,
+    message: res.ok
+      ? `${stage === "purchase" ? "Purchase" : "Delivery"} SMS sent successfully.`
+      : res.message,
+  };
+}
+
+/**
  * Idempotent delivery dispatch to the active data provider.
  */
 export async function fulfillOrder(orderRef: string, allowRetryFromFailed = false) {
