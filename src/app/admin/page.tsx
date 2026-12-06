@@ -124,6 +124,7 @@ interface ProviderToolsData {
   };
   mnotifyStatus?: {
     configured: boolean;
+    enabled?: boolean;
     baseUrl: string;
     sender: string;
     envSender?: string;
@@ -314,6 +315,29 @@ export default function AdminDashboardPage() {
       ]);
     } finally {
       setActionBusyId(null);
+    }
+  };
+
+  const handleToggleSmsEnabled = async (nextEnabled: boolean) => {
+    setSavingSenderId(true);
+    setActionFeedback("");
+    try {
+      const res = await fetch("/api/admin/provider", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "toggle_sms", enabled: nextEnabled }),
+      });
+      const data = await res.json();
+      setActionFeedback(
+        data.message || data.error || (res.ok ? "SMS setting updated." : "Update failed.")
+      );
+      if (activeTab === "provider") {
+        await fetchProviderTools();
+      }
+    } catch {
+      setActionFeedback("Failed to update SMS status.");
+    } finally {
+      setSavingSenderId(false);
     }
   };
 
@@ -1312,6 +1336,34 @@ export default function AdminDashboardPage() {
                     <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 font-mono font-bold">
                       Active Sender: {providerData.mnotifyStatus?.sender || "MashaHub"}
                     </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleToggleSmsEnabled(!(providerData.mnotifyStatus?.enabled !== false))
+                      }
+                      disabled={savingSenderId}
+                      className={`min-h-[36px] px-3 py-1 rounded-full font-bold transition-colors ${
+                        providerData.mnotifyStatus?.enabled !== false
+                          ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                          : "bg-amber-500 text-white hover:bg-amber-600"
+                      }`}
+                    >
+                      {providerData.mnotifyStatus?.enabled !== false
+                        ? "SMS Active (Click to Pause)"
+                        : "SMS Paused (Click to Resume)"}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 space-y-1">
+                  <div className="font-bold text-slate-700">
+                    Clean Anti-Spam Order SMS Templates (for mNotify compliance review):
+                  </div>
+                  <div className="font-mono">
+                    Purchase: {providerData.mnotifyStatus?.sender || "MASHUB"}: Order [REF] for [BUNDLE] has been received and is now processing.
+                  </div>
+                  <div className="font-mono">
+                    Delivery: {providerData.mnotifyStatus?.sender || "MASHUB"}: Order [REF] for [BUNDLE] has been completed. Thank you for your patronage.
                   </div>
                 </div>
 

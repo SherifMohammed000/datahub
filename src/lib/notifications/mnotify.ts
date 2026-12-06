@@ -4,7 +4,9 @@ import {
   getSmsSettings,
   recordProviderCallLog,
   releaseOrderSmsClaim,
+  saveSmsSettings,
   updateOrderRecord,
+  updateProviderState,
   type OrderRecord,
 } from "@/lib/firestore";
 
@@ -42,21 +44,24 @@ function getEnvMnotifyConfig() {
 
 async function getResolvedMnotifyConfig(senderOverride?: string) {
   const envCfg = getEnvMnotifyConfig();
+  const saved = await getSmsSettings();
+  const enabled = saved?.enabled !== false;
   const explicitOverride = senderOverride?.trim();
   if (explicitOverride) {
     return {
       ...envCfg,
       sender: explicitOverride.slice(0, 11),
       hasOverride: true,
+      enabled,
     };
   }
 
-  const saved = await getSmsSettings();
   const savedSender = saved?.senderId?.trim();
   return {
     ...envCfg,
     sender: (savedSender || envCfg.envSender).slice(0, 11),
     hasOverride: Boolean(savedSender),
+    enabled,
   };
 }
 
@@ -65,10 +70,11 @@ export function isMnotifyConfigured(): boolean {
 }
 
 export async function getMnotifyStatusSummary() {
-  const { apiKey, baseUrl, sender, envSender, hasOverride } =
+  const { apiKey, baseUrl, sender, envSender, hasOverride, enabled } =
     await getResolvedMnotifyConfig();
   return {
     configured: apiKey.length > 0,
+    enabled,
     baseUrl,
     sender,
     envSender,
@@ -304,6 +310,21 @@ export async function sendMnotifySms(params: {
       durationMs,
     });
 
+    const isFraudOrDeactivated =
+      res.status === 419 ||
+      /fraudulent|deactivated|suspended/i.test(errorMessage);
+    if (isFraudOrDeactivated) {
+      await Promise.all([
+        saveSmsSettings({ enabled: false }).catch(() => {}),
+        updateProviderState({
+          alertMessage:
+            "mNotify SMS auto-paused after HTTP 419 / account restriction. Reactivate with mNotify support, then click Resume SMS.",
+          alertAt: new Date().toISOString(),
+          alertHttpStatus: res.status,
+        }).catch(() => {}),
+      ]);
+    }
+
     return {
       ok: false,
       httpStatus: res.status,
@@ -343,17 +364,14 @@ export async function sendMnotifySms(params: {
 
 export function buildOrderSmsMessage(
   order: OrderRecord,
-  stage: "purchase" | "delivery"
+  stage: "purchase" | "delivery",
+  senderPrefix?: string
 ): string {
-  const { brandName } = getEnvMnotifyConfig();
+  const prefix = (senderPrefix || getEnvMnotifyConfig().envSender).trim();
   if (stage === "purchase") {
-    return `${brandName}: Payment of GHS ${order.amountGhs.toFixed(
-      2
-    )} confirmed for ${order.bundleName} (${order.networkName}) to ${
-      order.recipientPhone
-    }. Ref: ${order.reference}. Delivery is being processed.`;
+    return `${prefix}: Order ${order.reference} for ${order.bundleName} has been received and is now processing.`;
   }
-  return `${brandName}: Your ${order.bundleName} (${order.networkName}) data bundle for ${order.recipientPhone} has been delivered! Ref: ${order.reference}. Thank you for choosing ${brandName}.`;
+  return `${prefix}: Order ${order.reference} for ${order.bundleName} has been completed. Thank you for your patronage.`;
 }
 
 async function dispatchOrderStageSms(
@@ -364,10 +382,10 @@ async function dispatchOrderStageSms(
   const label = stage === "purchase" ? "Purchase" : "Delivery";
   const prefix = stage === "purchase" ? "SMS_PURCHASE" : "SMS_DELIVERY";
   const targetPhone = order.customerPhone || order.recipientPhone;
-  const message = buildOrderSmsMessage(order, stage);
+  const { sender, enabled } = await getResolvedMnotifyConfig();
+  const message = buildOrderSmsMessage(order, stage, sender);
 
   if (!isMnotifyConfigured()) {
-    const { sender } = await getResolvedMnotifyConfig();
     const msg = "MNOTIFY_API_KEY is not configured on the server.";
     await Promise.all([
       recordProviderCallLog({
@@ -392,6 +410,19 @@ async function dispatchOrderStageSms(
         }
       ).catch(() => {}),
     ]);
+    return { ok: false, skipped: true, message: msg };
+  }
+
+  if (!enabled && !forceResend) {
+    const msg = "SMS notifications are currently paused in Admin Provider Tools.";
+    await updateOrderRecord(
+      order.reference,
+      {},
+      {
+        event: `${prefix}_PAUSED`,
+        details: `${label} SMS skipped because SMS notifications are paused.`,
+      }
+    ).catch(() => {});
     return { ok: false, skipped: true, message: msg };
   }
 

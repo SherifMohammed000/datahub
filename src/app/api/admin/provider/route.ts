@@ -123,9 +123,31 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
 
+    if (body.action === "toggle_sms") {
+      const enabled = Boolean(body.enabled);
+      await saveSmsSettings({ enabled });
+      if (enabled) {
+        const current = await getProviderState();
+        if (current.alertMessage?.includes("mNotify SMS auto-paused")) {
+          await updateProviderState({
+            alertMessage: null,
+            alertAt: null,
+            alertHttpStatus: null,
+          }).catch(() => {});
+        }
+      }
+      return NextResponse.json({
+        success: true,
+        enabled,
+        message: enabled
+          ? "SMS notifications resumed."
+          : "SMS notifications paused (no automatic SMS will be sent).",
+      });
+    }
+
     if (body.action === "save_sender_id") {
       const rawSender = String(body.senderId ?? "").trim().slice(0, 11);
-      await saveSmsSettings(rawSender || null);
+      await saveSmsSettings({ senderId: rawSender || null });
       const statusCheck = await checkMnotifySenderStatus(rawSender || undefined);
       const summary = await getMnotifyStatusSummary();
 
@@ -153,10 +175,11 @@ export async function POST(req: NextRequest) {
     if (body.action === "test_sms") {
       const phone = String(body.phone ?? "").trim();
       const senderOverride = body.senderId ? String(body.senderId).trim().slice(0, 11) : undefined;
-      const brand = (process.env.NEXT_PUBLIC_BRAND_NAME ?? "MashaHub").trim() || "MashaHub";
+      const summary = await getMnotifyStatusSummary();
+      const activePrefix = senderOverride || summary.sender;
       const message =
         String(body.message ?? "").trim() ||
-        `${brand}: Test SMS notification from Admin Provider Tools.`;
+        `${activePrefix}: Order test message. Thank you for your patronage.`;
 
       const res = await sendMnotifySms({
         recipients: [phone],

@@ -533,6 +533,7 @@ export async function saveAdminCredentials(
 
 export interface SmsSettingsRecord {
   senderId?: string | null;
+  enabled?: boolean;
   updatedAt?: string;
 }
 
@@ -548,12 +549,31 @@ export async function getSmsSettings(): Promise<SmsSettingsRecord | null> {
 }
 
 export async function saveSmsSettings(
-  senderId: string | null
+  updates:
+    | string
+    | null
+    | { senderId?: string | null; enabled?: boolean }
 ): Promise<SmsSettingsRecord> {
   const db = getFirestoreDb();
-  const clean = senderId ? senderId.trim().slice(0, 11) : null;
+  const existing = (await getSmsSettings()) ?? {};
+  const normalized =
+    typeof updates === "string" || updates === null
+      ? { senderId: updates }
+      : updates;
+
+  const cleanSender =
+    normalized.senderId !== undefined
+      ? normalized.senderId
+        ? normalized.senderId.trim().slice(0, 11) || null
+        : null
+      : existing.senderId ?? null;
+
   const next: SmsSettingsRecord = {
-    senderId: clean || null,
+    senderId: cleanSender,
+    enabled:
+      normalized.enabled !== undefined
+        ? Boolean(normalized.enabled)
+        : existing.enabled ?? true,
     updatedAt: new Date().toISOString(),
   };
   await db.collection("admin_config").doc("sms").set(next, { merge: true });
