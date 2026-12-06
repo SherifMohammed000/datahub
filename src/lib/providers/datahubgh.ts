@@ -173,6 +173,20 @@ function mbToCapacityGb(amountMb: number): string {
   return Number.isInteger(gb) ? String(gb) : String(Number(gb.toFixed(2)));
 }
 
+function normalizeCapacityForProvider(
+  capacityOverride: string | undefined,
+  amountMb: number
+): string {
+  if (capacityOverride) {
+    const numMatch = capacityOverride.trim().match(/(\d+(?:\.\d+)?)/);
+    if (numMatch && Number(numMatch[1]) > 0) {
+      const n = Number(numMatch[1]);
+      return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(2)));
+    }
+  }
+  return mbToCapacityGb(amountMb);
+}
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
@@ -560,7 +574,7 @@ export const datahubGhProvider: DataProvider = {
     const { baseUrl, apiKey, timeoutMs } = getConfig();
     const resolvedKey = resolveNetworkKey(networkCode, bundleCode);
     const recipient = cleanPhone(recipientPhone);
-    const capacity = capacityOverride?.trim() || mbToCapacityGb(amountMb);
+    const capacity = normalizeCapacityForProvider(capacityOverride, amountMb);
     const maskedApiKey = maskSecret(apiKey);
     const maskedPhone = maskPhone(recipient);
     const started = Date.now();

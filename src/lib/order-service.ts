@@ -223,14 +223,15 @@ export async function processPaymentSuccess(orderRef: string, gatewayRef?: strin
     }
   );
 
+  // Dispatch bundle first so SMS errors or slow responses never delay delivery
+  await fulfillOrder(order.reference, false);
+
   // Best-effort purchase confirmation SMS (never blocks fulfillment)
   try {
     await sendOrderPurchaseSms(order);
   } catch (err) {
     console.error("[mnotify purchase sms error]", err);
   }
-
-  await fulfillOrder(order.reference, false);
 }
 
 /**
@@ -810,9 +811,7 @@ export async function fulfillOrder(orderRef: string, allowRetryFromFailed = fals
       needsAdminAttention: true,
       flagReason:
         result.errorCategory === "AUTH"
-          ? "Provider Auth Error (401/403) — check API key; never auto-retry."
-          : result.errorCategory === "BAD_REQUEST"
-          ? "Provider 400 Bad Request — fix request parameters; never retry unchanged."
+          ? `Provider Auth Error (401/403) — ${result.message}`
           : result.message,
       customerMessage:
         result.friendlyMessage ||

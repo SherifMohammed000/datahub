@@ -255,10 +255,18 @@ export async function getNetworkByKey(networkKey: string): Promise<NetworkRecord
  */
 function normalizeBundleDoc(id: string, raw: Record<string, unknown>): BundleRecord {
   const networkKey = String(raw.networkKey ?? raw.networkCode ?? "");
-  const dataAmountMb = Number(raw.dataAmountMb ?? (raw.capacity ? Number(raw.capacity) * 1024 : 1024));
-  const capacity = String(
-    raw.capacity ?? Number((dataAmountMb / 1024).toFixed(2))
-  );
+  const rawCapNum =
+    raw.capacity !== undefined && raw.capacity !== null
+      ? Number(String(raw.capacity).replace(/[^0-9.]/g, ""))
+      : NaN;
+  const computedMb = Number.isFinite(rawCapNum) && rawCapNum > 0 ? Math.round(rawCapNum * 1024) : 1024;
+  const dataAmountMb = Number(raw.dataAmountMb ?? computedMb) || computedMb;
+  const capacity =
+    Number.isFinite(rawCapNum) && rawCapNum > 0
+      ? Number.isInteger(rawCapNum)
+        ? String(rawCapNum)
+        : String(Number(rawCapNum.toFixed(2)))
+      : String(Number((dataAmountMb / 1024).toFixed(2)));
 
   return {
     id,
