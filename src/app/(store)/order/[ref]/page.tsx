@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
+import { formatGhanaDateTime } from "@/lib/format";
 
 interface OrderData {
   reference: string;
@@ -281,6 +282,10 @@ export default function OrderStatusPage() {
               <span className="text-slate-500">Payment Wallet:</span>
               <span className="font-bold font-mono text-slate-900">{order.customerPhone}</span>
             </div>
+            <div className="flex justify-between py-1.5 border-b border-slate-100">
+              <span className="text-slate-500">Order Time (GMT):</span>
+              <span className="font-bold text-slate-900">{formatGhanaDateTime(order.createdAt)}</span>
+            </div>
             <div className="flex justify-between py-1.5">
               <span className="text-slate-500">Total Amount:</span>
               <span className="font-black text-blue-700 text-sm">{order.amountFormatted}</span>
@@ -298,7 +303,7 @@ export default function OrderStatusPage() {
                   {order.supportReported
                     ? `You reported this order on ${
                         order.supportReportedAt
-                          ? new Date(order.supportReportedAt).toLocaleString()
+                          ? formatGhanaDateTime(order.supportReportedAt)
                           : "record"
                       }. Our team can see your report on this order.`
                     : "Waited a long time and still haven't received your bundle? Report it directly to our support team."}

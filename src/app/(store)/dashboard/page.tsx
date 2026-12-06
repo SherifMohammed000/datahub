@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import ChangePasswordModal from "@/components/ChangePasswordModal";
+import { formatGhanaDateTime } from "@/lib/format";
 
 interface UserProfile {
   id: string;
@@ -313,7 +314,7 @@ export default function UserDashboardPage() {
                       <tr key={o.id} className="hover:bg-slate-50/70 transition-colors">
                         <td className="px-4 py-3.5 font-mono font-bold text-slate-900">{o.reference}</td>
                         <td className="px-4 py-3.5 text-slate-500 whitespace-nowrap">
-                          {new Date(o.createdAt).toLocaleDateString()}
+                          {formatGhanaDateTime(o.createdAt)}
                         </td>
                         <td className="px-4 py-3.5 font-mono font-bold text-slate-900">
                           {o.recipientPhone}
@@ -422,7 +423,7 @@ export default function UserDashboardPage() {
 
                     <div className="border-t border-slate-200 pt-2 flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[10px] text-slate-400">
-                        {new Date(o.createdAt).toLocaleDateString()}
+                        {formatGhanaDateTime(o.createdAt)}
                       </span>
                       <div className="flex flex-wrap items-center gap-2">
                         {Boolean(o.paidAt) && !isDelivered && (

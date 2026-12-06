@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import ChangePasswordModal from "@/components/ChangePasswordModal";
+import { formatGhanaDateTime, formatGhanaShortDateTime } from "@/lib/format";
 
 interface AdminOrder {
   id: string;
@@ -24,6 +25,7 @@ interface AdminOrder {
   paymentGateway: string;
   gatewayReference?: string | null;
   paidAt?: string | null;
+  fulfilledAt?: string | null;
   dataProvider: string;
   customerRefundStatus?: string;
   customerRefundReference?: string | null;
@@ -702,6 +704,7 @@ export default function AdminDashboardPage() {
                     <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase text-[11px]">
                       <tr>
                         <th className="px-4 py-3.5">Reference</th>
+                        <th className="px-4 py-3.5">Date / Time</th>
                         <th className="px-4 py-3.5">Recipient</th>
                         <th className="px-4 py-3.5">Network / Bundle</th>
                         <th className="px-4 py-3.5">Amount</th>
@@ -724,6 +727,9 @@ export default function AdminDashboardPage() {
                                 STUCK
                               </span>
                             )}
+                          </td>
+                          <td className="px-4 py-3.5 text-[11px] text-slate-600 whitespace-nowrap">
+                            {formatGhanaDateTime(o.createdAt)}
                           </td>
                           <td className="px-4 py-3.5 font-mono font-semibold">{o.recipientPhone}</td>
                           <td className="px-4 py-3.5">
@@ -794,9 +800,14 @@ export default function AdminDashboardPage() {
                     className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 space-y-3"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-xs font-bold text-slate-900 truncate">
-                        {o.reference}
-                      </span>
+                      <div>
+                        <span className="font-mono text-xs font-bold text-slate-900 block truncate">
+                          {o.reference}
+                        </span>
+                        <span className="text-[10px] text-slate-500">
+                          {formatGhanaDateTime(o.createdAt)}
+                        </span>
+                      </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         {hasOpenSupport && (
                           <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-red-100 text-red-700">
@@ -1240,7 +1251,7 @@ export default function AdminDashboardPage() {
                   <p className="text-[11px] text-slate-500">
                     Alert threshold: GH₵ {providerData.providerState.lowBalanceThresholdGhs.toFixed(2)} •{" "}
                     {providerData.providerState.lastBalanceUpdateAt
-                      ? `Updated ${new Date(providerData.providerState.lastBalanceUpdateAt).toLocaleString()}`
+                      ? `Updated ${formatGhanaDateTime(providerData.providerState.lastBalanceUpdateAt)}`
                       : "Captured from /data-purchase responses"}
                   </p>
                 </div>
@@ -1605,7 +1616,7 @@ export default function AdminDashboardPage() {
                           {providerData.callLogs.map((log) => (
                             <tr key={log.id}>
                               <td className="px-3 py-2.5 text-slate-500 whitespace-nowrap">
-                                {new Date(log.createdAt).toLocaleTimeString()}
+                                {formatGhanaShortDateTime(log.createdAt)}
                               </td>
                               <td className="px-3 py-2.5 font-mono font-bold">{log.endpoint}</td>
                               <td className="px-3 py-2.5 font-mono">{log.orderReference || "—"}</td>
@@ -1631,7 +1642,7 @@ export default function AdminDashboardPage() {
                             <span>HTTP {log.httpStatus}</span>
                           </div>
                           <div className="text-slate-500 font-mono text-[11px]">
-                            Phone: {log.maskedPhone || "—"} • Key: {log.maskedApiKey}
+                            {formatGhanaShortDateTime(log.createdAt)} • Phone: {log.maskedPhone || "—"} • Key: {log.maskedApiKey}
                           </div>
                           <div className={log.success ? "text-emerald-700 font-semibold" : "text-red-700 font-semibold"}>
                             {log.internalError || log.providerStatus}
@@ -1691,10 +1702,26 @@ export default function AdminDashboardPage() {
                 <span className="font-bold">{selectedOrderLogs.providerRefundStatus ?? "NONE"}</span>
               </div>
               <div className="flex justify-between py-1 border-b border-slate-100">
+                <span className="text-slate-500">Order Created (GMT):</span>
+                <span className="font-bold">{formatGhanaDateTime(selectedOrderLogs.createdAt)}</span>
+              </div>
+              {selectedOrderLogs.paidAt && (
+                <div className="flex justify-between py-1 border-b border-slate-100">
+                  <span className="text-slate-500">Paid At (GMT):</span>
+                  <span className="font-bold">{formatGhanaDateTime(selectedOrderLogs.paidAt)}</span>
+                </div>
+              )}
+              {selectedOrderLogs.fulfilledAt && (
+                <div className="flex justify-between py-1 border-b border-slate-100">
+                  <span className="text-slate-500">Delivered At (GMT):</span>
+                  <span className="font-bold">{formatGhanaDateTime(selectedOrderLogs.fulfilledAt)}</span>
+                </div>
+              )}
+              <div className="flex justify-between py-1 border-b border-slate-100">
                 <span className="text-slate-500">Purchase SMS:</span>
                 <span className="font-bold">
                   {selectedOrderLogs.purchaseSmsSentAt
-                    ? `Sent (${new Date(selectedOrderLogs.purchaseSmsSentAt).toLocaleString()})`
+                    ? `Sent (${formatGhanaDateTime(selectedOrderLogs.purchaseSmsSentAt)})`
                     : "Not sent"}
                 </span>
               </div>
@@ -1702,7 +1729,7 @@ export default function AdminDashboardPage() {
                 <span className="text-slate-500">Delivery SMS:</span>
                 <span className="font-bold">
                   {selectedOrderLogs.deliverySmsSentAt
-                    ? `Sent (${new Date(selectedOrderLogs.deliverySmsSentAt).toLocaleString()})`
+                    ? `Sent (${formatGhanaDateTime(selectedOrderLogs.deliverySmsSentAt)})`
                     : "Not sent"}
                 </span>
               </div>
@@ -1722,7 +1749,7 @@ export default function AdminDashboardPage() {
                     </span>
                     {selectedOrderLogs.supportReportedAt && (
                       <span className="text-[10px]">
-                        {new Date(selectedOrderLogs.supportReportedAt).toLocaleString()}
+                        {formatGhanaDateTime(selectedOrderLogs.supportReportedAt)}
                       </span>
                     )}
                   </div>
@@ -1785,7 +1812,7 @@ export default function AdminDashboardPage() {
                       <div className="flex justify-between gap-2 font-bold text-slate-800">
                         <span className="font-mono">{entry.event}</span>
                         <span className="text-slate-400 font-normal shrink-0">
-                          {new Date(entry.createdAt).toLocaleTimeString()}
+                          {formatGhanaShortDateTime(entry.createdAt)} GMT
                         </span>
                       </div>
                       <p className="text-slate-600 mt-0.5 break-words">{entry.details}</p>

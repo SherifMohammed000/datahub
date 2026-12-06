@@ -7,6 +7,7 @@ import {
   type BundleRecord,
 } from "./catalog";
 import { cleanPhone } from "./phone";
+import { parseTimestamp } from "./format";
 
 export type OrderStatus =
   | "PENDING_PAYMENT"
@@ -632,6 +633,39 @@ async function mirrorUserPurchase(db: Firestore, order: OrderRecord): Promise<vo
     .set(order, { merge: true });
 }
 
+function toIsoOrNull(val: unknown): string | null {
+  const d = parseTimestamp(val);
+  return d ? d.toISOString() : null;
+}
+
+function normalizeOrderRecord(raw: OrderRecord): OrderRecord {
+  const createdAt =
+    toIsoOrNull(raw.createdAt) ?? toIsoOrNull(raw.updatedAt) ?? new Date().toISOString();
+  const updatedAt = toIsoOrNull(raw.updatedAt) ?? createdAt;
+  const logs = Array.isArray(raw.logs)
+    ? raw.logs
+        .map((entry) => ({
+          ...entry,
+          createdAt: toIsoOrNull(entry?.createdAt) ?? createdAt,
+        }))
+        .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0))
+    : [];
+
+  return {
+    ...raw,
+    createdAt,
+    updatedAt,
+    paidAt: toIsoOrNull(raw.paidAt),
+    dispatchedAt: toIsoOrNull(raw.dispatchedAt),
+    fulfilledAt: toIsoOrNull(raw.fulfilledAt),
+    purchaseSmsSentAt: toIsoOrNull(raw.purchaseSmsSentAt),
+    deliverySmsSentAt: toIsoOrNull(raw.deliverySmsSentAt),
+    supportReportedAt: toIsoOrNull(raw.supportReportedAt),
+    supportResolvedAt: toIsoOrNull(raw.supportResolvedAt),
+    logs,
+  };
+}
+
 export async function createOrderRecord(order: OrderRecord): Promise<OrderRecord> {
   const db = getFirestoreDb();
   await db.collection("orders").doc(order.reference).set(order);
@@ -643,7 +677,7 @@ export async function getOrderByReference(reference: string): Promise<OrderRecor
   const db = getFirestoreDb();
   const doc = await db.collection("orders").doc(reference).get();
   if (!doc.exists) return null;
-  return doc.data() as OrderRecord;
+  return normalizeOrderRecord(doc.data() as OrderRecord);
 }
 
 function extractOrderNumFromRef(ref: string | null | undefined): string | null {
@@ -896,7 +930,7 @@ export async function getOrdersByUserId(userId: string): Promise<OrderRecord[]> 
   const snap = await db.collection("orders").where("userId", "==", userId).get();
 
   return snap.docs
-    .map((doc) => doc.data() as OrderRecord)
+    .map((doc) => normalizeOrderRecord(doc.data() as OrderRecord))
     .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
 }
 
@@ -904,7 +938,9 @@ export async function getAdminOrders(statusFilter?: string | null): Promise<Orde
   const db = getFirestoreDb();
   const snap = await db.collection("orders").orderBy("createdAt", "desc").limit(150).get();
 
-  const all = snap.docs.map((doc) => doc.data() as OrderRecord);
+  const all = snap.docs
+    .map((doc) => normalizeOrderRecord(doc.data() as OrderRecord))
+    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
   if (statusFilter === "PENDING") {
     return all.filter((o) => ["DELIVERING", "PAID", "QUEUED"].includes(o.status));
   }
@@ -1006,5 +1042,13 @@ export async function getRecentProviderCallLogs(limit = 50): Promise<ProviderCal
     .orderBy("createdAt", "desc")
     .limit(limit)
     .get();
-  return snap.docs.map((d) => d.data() as ProviderCallLogRecord);
+  return snap.docs
+    .map((d) => {
+      const raw = d.data() as ProviderCallLogRecord;
+      return {
+        ...raw,
+        createdAt: toIsoOrNull(raw.createdAt) ?? new Date().toISOString(),
+      };
+    })
+    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
 }

@@ -44,6 +44,7 @@ export async function GET(req: NextRequest) {
         paymentGateway: o.paymentGateway,
         gatewayReference: o.gatewayReference,
         paidAt: o.paidAt,
+        fulfilledAt: o.fulfilledAt ?? null,
         dataProvider: o.dataProvider,
         customerRefundStatus: o.customerRefundStatus,
         customerRefundReference: o.customerRefundReference,
