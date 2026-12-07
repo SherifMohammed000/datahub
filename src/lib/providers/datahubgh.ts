@@ -173,12 +173,6 @@ function mbToCapacityGb(amountMb: number): string {
   return Number.isInteger(gb) ? String(gb) : String(Number(gb.toFixed(2)));
 }
 
-function toFiniteNumberOrNull(val: unknown): number | null {
-  if (val === null || val === undefined || val === "") return null;
-  const n = typeof val === "number" ? val : Number(val);
-  return Number.isFinite(n) ? n : null;
-}
-
 function normalizeCapacityForProvider(
   capacityOverride: string | undefined,
   amountMb: number
@@ -630,7 +624,8 @@ export const datahubGhProvider: DataProvider = {
       const durationMs = Date.now() - started;
 
       // Only store balance.current if returned (do not assume previous/deducted)
-      const currentBalance = toFiniteNumberOrNull(data.balance?.current);
+      const currentBalance =
+        typeof data.balance?.current === "number" ? data.balance.current : null;
 
       if (currentBalance !== null) {
         await updateProviderState({
@@ -642,12 +637,14 @@ export const datahubGhProvider: DataProvider = {
       if (res.ok && data.success) {
         const remoteStatus = String(data.data?.status ?? "PROCESSING").toUpperCase();
         const isCompleted = remoteStatus === "SUCCESSFUL" || remoteStatus === "COMPLETED";
-        const providerRef = data.data?.reference ? String(data.data.reference) : orderRef;
+        const providerRef = data.data?.reference ? String(data.data.reference).trim() : undefined;
         const rawOrderNum =
           data.data?.orderNumber !== undefined && data.data?.orderNumber !== null
             ? String(data.data.orderNumber).trim()
             : null;
-        const parsedRefOrderNum = providerRef.match(/(?:^|_)(?:ORDER|GN)_(\d+)(?:_|$)/i)?.[1] ?? null;
+        const parsedRefOrderNum = providerRef
+          ? providerRef.match(/(?:^|_)(?:ORDER|GN)_(\d+)(?:_|$)/i)?.[1] ?? null
+          : null;
         const orderNumber = rawOrderNum || parsedRefOrderNum;
 
         await recordProviderCallLog({
@@ -826,7 +823,8 @@ export const datahubGhProvider: DataProvider = {
       const durationMs = Date.now() - started;
 
       if (res.ok && data.success) {
-        const newBalance = toFiniteNumberOrNull(data.data?.newBalance);
+        const newBalance =
+          typeof data.data?.newBalance === "number" ? data.data.newBalance : null;
         if (newBalance !== null) {
           await updateProviderState({
             walletBalanceGhs: newBalance,

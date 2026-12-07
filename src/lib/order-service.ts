@@ -435,8 +435,15 @@ const FAILURE_LOG_EVENTS = new Set([
 ]);
 
 export function hasSuccessfulProviderPlacement(order: OrderRecord): boolean {
-  if (Boolean(order.providerOrderNumber || order.providerReference)) return true;
-  return (order.logs ?? []).some((l) => l.event === "FULFILLMENT_DISPATCHED");
+  if (Boolean(order.providerOrderNumber)) return true;
+  if (Boolean(order.providerReference) && order.providerReference !== order.reference) {
+    return true;
+  }
+  return (order.logs ?? []).some(
+    (l) =>
+      l.event === "FULFILLMENT_DISPATCHED" &&
+      !/OrderNumber:\s*N\/A,\s*Ref:\s*N\/A/i.test(l.details || "")
+  );
 }
 
 /**
@@ -447,131 +454,157 @@ export function hasSuccessfulProviderPlacement(order: OrderRecord): boolean {
 export async function reconcilePreviousOrders(ordersInput?: OrderRecord[]): Promise<void> {
   const orders = ordersInput ?? (await getAdminOrders());
   const now = Date.now();
-  let paystackChecks = 0;
+
+  // 1. Verify at most 4 recent (<2h) Paystack PENDING_PAYMENT orders in parallel to stay fast
+  const pendingPaystackToVerify = orders
+    .filter((o) => {
+      if (o.status !== "PENDING_PAYMENT" || o.paymentGateway !== "paystack") return false;
+      const createdMs = Date.parse(o.createdAt);
+      const ageMs = Number.isFinite(createdMs) ? now - createdMs : 0;
+      return ageMs > 90_000 && ageMs < 2 * 60 * 60_000;
+    })
+    .slice(0, 4);
+
+  if (pendingPaystackToVerify.length > 0) {
+    await Promise.allSettled(
+      pendingPaystackToVerify.map((o) => verifyAndSyncOrderPayment(o.reference))
+    );
+  }
+
+  let dispatchAttempts = 0;
 
   for (const o of orders) {
-    if (o.status === "DELIVERED" || o.status === "CANCELLED") continue;
+    try {
+      if (o.status === "DELIVERED" || o.status === "CANCELLED") continue;
 
-    const createdMs = Date.parse(o.createdAt);
-    const ageMs = Number.isFinite(createdMs) ? now - createdMs : 0;
+      const createdMs = Date.parse(o.createdAt);
+      const ageMs = Number.isFinite(createdMs) ? now - createdMs : 0;
 
-    // 1. Check stale or missed PENDING_PAYMENT orders
-    if (o.status === "PENDING_PAYMENT") {
-      if (o.paymentGateway === "paystack" && ageMs > 90_000 && paystackChecks < 12) {
-        paystackChecks++;
-        await verifyAndSyncOrderPayment(o.reference).catch(() => {});
-        const refreshed = await getOrderByReference(o.reference);
+      // Expire stale unpaid PENDING_PAYMENT orders
+      if (o.status === "PENDING_PAYMENT") {
+        const refreshed = pendingPaystackToVerify.some((p) => p.reference === o.reference)
+          ? await getOrderByReference(o.reference)
+          : o;
         if (refreshed && refreshed.status !== "PENDING_PAYMENT") continue;
-      }
 
-      const expireAfterMs = o.paymentGateway === "mock" ? 5 * 60_000 : 15 * 60_000;
-      if (ageMs > expireAfterMs) {
-        await updateOrderRecord(
-          o.reference,
-          {
-            status: "FAILED",
-            providerStatus: "FAILED",
-            failureReason: o.failureReason || "Payment was not completed before timeout.",
-            customerMessage: "Payment was not completed for this order.",
-          },
-          {
-            event: "ORDER_EXPIRED_UNPAID",
-            details: "No confirmed payment received and no order was placed with provider.",
-          }
-        );
-      }
-      continue;
-    }
-
-    const placed = hasSuccessfulProviderPlacement(o);
-    const hasFailureLog = (o.logs ?? []).some((l) => FAILURE_LOG_EVENTS.has(l.event));
-
-    // 2. Paid/Queued/Pending orders -> ensure accurately classified
-    if (o.status === "DELIVERING" || o.status === "PAID" || o.status === "QUEUED") {
-      if (!o.paidAt || (!placed && hasFailureLog)) {
-        await updateOrderRecord(
-          o.reference,
-          {
-            status: "FAILED",
-            providerStatus: "FAILED",
-            failureReason: o.failureReason || "Order placement did not reach provider.",
-            customerMessage: "We could not complete order placement with the provider.",
-          },
-          {
-            event: "RECONCILE_MARKED_FAILED",
-            details: "Previous order had no successful provider placement and was marked FAILED.",
-          }
-        );
+        const expireAfterMs = o.paymentGateway === "mock" ? 5 * 60_000 : 15 * 60_000;
+        if (ageMs > expireAfterMs) {
+          await updateOrderRecord(
+            o.reference,
+            {
+              status: "FAILED",
+              providerStatus: "FAILED",
+              failureReason: o.failureReason || "Payment was not completed before timeout.",
+              customerMessage: "Payment was not completed for this order.",
+            },
+            {
+              event: "ORDER_EXPIRED_UNPAID",
+              details: "No confirmed payment received and no order was placed with provider.",
+            }
+          );
+        }
         continue;
       }
 
-      if (placed) {
-        const cleanProviderStatus =
-          !o.providerStatus ||
-          o.providerStatus === "ERROR" ||
-          o.providerStatus === "Order placed successfully"
-            ? "PENDING"
-            : o.providerStatus;
-        if (o.status !== "DELIVERING" || cleanProviderStatus !== o.providerStatus) {
-          await updateOrderRecord(o.reference, {
+      const placed = hasSuccessfulProviderPlacement(o);
+      const hasFailureLog = (o.logs ?? []).some((l) => FAILURE_LOG_EVENTS.has(l.event));
+
+      // 2. Paid/Queued/Pending orders -> ensure accurately classified
+      if (o.status === "DELIVERING" || o.status === "PAID" || o.status === "QUEUED") {
+        if (!o.paidAt || (!placed && hasFailureLog)) {
+          await updateOrderRecord(
+            o.reference,
+            {
+              status: "FAILED",
+              providerStatus: "FAILED",
+              failureReason: o.failureReason || "Order placement did not reach provider.",
+              customerMessage: "We could not complete order placement with the provider.",
+            },
+            {
+              event: "RECONCILE_MARKED_FAILED",
+              details: "Previous order had no successful provider placement and was marked FAILED.",
+            }
+          );
+          continue;
+        }
+
+        if (placed) {
+          const cleanProviderStatus =
+            !o.providerStatus ||
+            o.providerStatus === "ERROR" ||
+            o.providerStatus === "Order placed successfully"
+              ? "PENDING"
+              : o.providerStatus;
+          if (o.status !== "DELIVERING" || cleanProviderStatus !== o.providerStatus) {
+            await updateOrderRecord(o.reference, {
+              status: "DELIVERING",
+              providerStatus: cleanProviderStatus,
+              customerMessage: "Order placed with provider — waiting for bundle delivery.",
+            });
+          }
+          continue;
+        }
+
+        const dispatchAgeMs = Date.parse(o.dispatchedAt || o.paidAt || o.createdAt);
+        const staleWithoutPlacement =
+          Number.isFinite(dispatchAgeMs) && now - dispatchAgeMs > 2 * 60_000;
+
+        if (
+          o.status === "QUEUED" &&
+          !o.deliveryDispatched &&
+          Number.isFinite(dispatchAgeMs) &&
+          now - dispatchAgeMs > 45_000 &&
+          dispatchAttempts < 4
+        ) {
+          dispatchAttempts++;
+          await fulfillOrder(o.reference, true).catch(() => {});
+        } else if (o.status === "PAID" && !o.deliveryDispatched && staleWithoutPlacement && dispatchAttempts < 4) {
+          dispatchAttempts++;
+          await fulfillOrder(o.reference, false).catch(() => {});
+        } else if ((o.status === "DELIVERING" || (o.status === "PAID" && o.deliveryDispatched)) && staleWithoutPlacement) {
+          await updateOrderRecord(
+            o.reference,
+            {
+              status: "FAILED",
+              providerStatus: "FAILED",
+              failureReason:
+                o.failureReason || "Order dispatch did not receive a provider confirmation.",
+              customerMessage: "Order placement failed before reaching provider.",
+            },
+            {
+              event: "RECONCILE_MARKED_FAILED",
+              details: "Order stayed in dispatch > 2m with no provider reference or orderNumber.",
+            }
+          );
+        }
+        continue;
+      }
+
+      // 3. Previously FAILED orders that actually had a valid provider placement and no provider failure
+      if (
+        o.status === "FAILED" &&
+        placed &&
+        o.providerStatus !== "FAILED" &&
+        o.providerStatus !== "CANCELLED" &&
+        o.providerRefundStatus !== "REFUNDED"
+      ) {
+        await updateOrderRecord(
+          o.reference,
+          {
             status: "DELIVERING",
-            providerStatus: cleanProviderStatus,
+            providerStatus:
+              !o.providerStatus || o.providerStatus === "ERROR" ? "PENDING" : o.providerStatus,
             customerMessage: "Order placed with provider — waiting for bundle delivery.",
-          });
-        }
-        continue;
-      }
-
-      // Stuck in PAID or mid-dispatch DELIVERING without a provider reference/orderNumber
-      const dispatchAgeMs = Date.parse(o.dispatchedAt || o.paidAt || o.createdAt);
-      const staleWithoutPlacement =
-        Number.isFinite(dispatchAgeMs) && now - dispatchAgeMs > 2 * 60_000;
-
-      if (o.status === "QUEUED" && !o.deliveryDispatched && Number.isFinite(dispatchAgeMs) && now - dispatchAgeMs > 45_000) {
-        await fulfillOrder(o.reference, true).catch(() => {});
-      } else if (o.status === "DELIVERING" && staleWithoutPlacement) {
-        await updateOrderRecord(
-          o.reference,
-          {
-            status: "FAILED",
-            providerStatus: "FAILED",
-            failureReason:
-              o.failureReason || "Order dispatch did not receive a provider confirmation.",
-            customerMessage: "Order placement failed before reaching provider.",
           },
           {
-            event: "RECONCILE_MARKED_FAILED",
-            details: "Order stayed in dispatch > 2m with no provider reference or orderNumber.",
+            event: "RECONCILE_RESTORED_PENDING",
+            details:
+              "Previous order has valid provider reference/orderNumber; restored to PENDING while awaiting provider delivery.",
           }
         );
-      } else if (o.status === "PAID" && !o.deliveryDispatched && staleWithoutPlacement) {
-        await fulfillOrder(o.reference, false).catch(() => {});
       }
-      continue;
-    }
-
-    // 3. Previously FAILED orders that actually had a valid provider placement and no provider failure
-    if (
-      o.status === "FAILED" &&
-      placed &&
-      o.providerStatus !== "FAILED" &&
-      o.providerStatus !== "CANCELLED" &&
-      o.providerRefundStatus !== "REFUNDED"
-    ) {
-      await updateOrderRecord(
-        o.reference,
-        {
-          status: "DELIVERING",
-          providerStatus:
-            !o.providerStatus || o.providerStatus === "ERROR" ? "PENDING" : o.providerStatus,
-          customerMessage: "Order placed with provider — waiting for bundle delivery.",
-        },
-        {
-          event: "RECONCILE_RESTORED_PENDING",
-          details:
-            "Previous order has valid provider reference/orderNumber; restored to PENDING while awaiting provider delivery.",
-        }
-      );
+    } catch (err) {
+      console.error("[reconcilePreviousOrders item error]", o.reference, err);
     }
   }
 }

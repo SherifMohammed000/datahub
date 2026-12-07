@@ -123,25 +123,6 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
 
-    if (body.action === "update_balance") {
-      const amount = Number(body.balanceGhs);
-      if (!Number.isFinite(amount) || amount < 0) {
-        return NextResponse.json(
-          { success: false, error: "Enter a valid non-negative balance amount in GHS." },
-          { status: 400 }
-        );
-      }
-      await updateProviderState({
-        walletBalanceGhs: Number(amount.toFixed(2)),
-        lastBalanceUpdateAt: new Date().toISOString(),
-      });
-      return NextResponse.json({
-        success: true,
-        walletBalanceGhs: Number(amount.toFixed(2)),
-        message: `Synced snapshot balance to GH₵ ${amount.toFixed(2)} (auto-updates on next DataHubGH purchase).`,
-      });
-    }
-
     if (body.action === "toggle_sms") {
       const enabled = Boolean(body.enabled);
       await saveSmsSettings({ enabled });
