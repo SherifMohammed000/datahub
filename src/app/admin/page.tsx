@@ -119,6 +119,11 @@ interface ProviderToolsData {
     beneficiaryEndpointConfigured: boolean;
     providerRefundConfigured: boolean;
   };
+  datahubConfig?: {
+    providerName: string;
+    baseUrl: string;
+    maskedApiKey: string;
+  };
   webhookConfig?: {
     configured: boolean;
     webhookUrl: string;
@@ -849,6 +854,14 @@ export default function AdminDashboardPage() {
                           {badge.sub || o.providerStatus || "—"}
                         </span>
                       </div>
+                      <div className="col-span-2">
+                        <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                          Provider Order#
+                        </span>
+                        <span className="font-mono font-semibold text-slate-700">
+                          {o.providerOrderNumber || o.providerReference || "None (Not placed on DataHubGH)"}
+                        </span>
+                      </div>
                     </div>
 
                     {hasOpenSupport && (
@@ -1266,6 +1279,12 @@ export default function AdminDashboardPage() {
                       Alert: {providerData.providerState.alertMessage}
                     </div>
                   )}
+                  <div className="flex justify-between py-1 border-b border-slate-100">
+                    <span className="text-slate-500">Active Provider / Key</span>
+                    <span className="font-mono font-bold text-slate-800">
+                      {providerData.datahubConfig?.providerName || "unknown"} ({providerData.datahubConfig?.maskedApiKey || "—"})
+                    </span>
+                  </div>
                   <div className="flex justify-between py-1 border-b border-slate-100">
                     <span className="text-slate-500">/beneficiaries</span>
                     {providerData.capabilities.beneficiaryEndpointConfigured ? (

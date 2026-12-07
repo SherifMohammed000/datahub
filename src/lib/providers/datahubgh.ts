@@ -631,6 +631,7 @@ export const datahubGhProvider: DataProvider = {
         await updateProviderState({
           walletBalanceGhs: currentBalance,
           lastBalanceUpdateAt: new Date().toISOString(),
+          balanceKnownFromProvider: true,
         }).catch(() => {});
       }
 
@@ -657,8 +658,8 @@ export const datahubGhProvider: DataProvider = {
           success: true,
           providerStatus: remoteStatus,
           friendlyMessage: isCompleted
-            ? "Data bundle delivered successfully."
-            : "Your data bundle is being processed.",
+            ? `Delivered (Order #${orderNumber ?? "N/A"}, Ref=${providerRef ?? "N/A"})`
+            : `Placed (Order #${orderNumber ?? "N/A"}, Ref=${providerRef ?? "N/A"}, Status=${remoteStatus})`,
           internalError: null,
           durationMs,
         });
@@ -679,6 +680,21 @@ export const datahubGhProvider: DataProvider = {
 
       const rawError = data.message || data.error || `HTTP ${res.status}`;
       const mapped = mapHttpError(res.status, rawError, "purchase");
+
+      // Parse "Available: ₵5.00" from DataHubGH 400 Insufficient Balance responses when balance.current is omitted
+      if (currentBalance === null && res.status === 400) {
+        const availMatch = rawError.match(/Available:\s*[^\d]*([\d]+(?:\.\d+)?)/i);
+        if (availMatch) {
+          const parsedAvail = Number(availMatch[1]);
+          if (Number.isFinite(parsedAvail)) {
+            await updateProviderState({
+              walletBalanceGhs: parsedAvail,
+              lastBalanceUpdateAt: new Date().toISOString(),
+              balanceKnownFromProvider: true,
+            }).catch(() => {});
+          }
+        }
+      }
 
       if (mapped.category === "AUTH") {
         await updateProviderState({
@@ -829,6 +845,7 @@ export const datahubGhProvider: DataProvider = {
           await updateProviderState({
             walletBalanceGhs: newBalance,
             lastBalanceUpdateAt: new Date().toISOString(),
+            balanceKnownFromProvider: true,
           }).catch(() => {});
         }
 

@@ -17,6 +17,7 @@ import {
 } from "@/lib/notifications/mnotify";
 import { getWebhookSecret } from "@/lib/datahub-webhook";
 import { reconcilePreviousOrders } from "@/lib/order-service";
+import { maskSecret } from "@/lib/phone";
 
 export const dynamic = "force-dynamic";
 
@@ -38,22 +39,40 @@ export async function GET(req: NextRequest) {
 
     const webhookSecret = getWebhookSecret();
     let cleanedProviderState = providerState;
+    const stateFixes: Record<string, unknown> = {};
+
     if (
       webhookSecret &&
       providerState.alertMessage &&
       providerState.alertMessage.toUpperCase().includes("WEBHOOK_SECRET")
     ) {
       cleanedProviderState = {
-        ...providerState,
+        ...cleanedProviderState,
         alertMessage: null,
         alertAt: null,
         alertHttpStatus: null,
       };
-      await updateProviderState({
-        alertMessage: null,
-        alertAt: null,
-        alertHttpStatus: null,
-      }).catch(() => {});
+      stateFixes.alertMessage = null;
+      stateFixes.alertAt = null;
+      stateFixes.alertHttpStatus = null;
+    }
+
+    // Clear false 0.00 balance saved via the reverted manual Sync input
+    if (
+      cleanedProviderState.walletBalanceGhs === 0 &&
+      !cleanedProviderState.balanceKnownFromProvider
+    ) {
+      cleanedProviderState = {
+        ...cleanedProviderState,
+        walletBalanceGhs: null,
+        lastBalanceUpdateAt: null,
+      };
+      stateFixes.walletBalanceGhs = null;
+      stateFixes.lastBalanceUpdateAt = null;
+    }
+
+    if (Object.keys(stateFixes).length > 0) {
+      await updateProviderState(stateFixes).catch(() => {});
     }
 
     const lowBalanceThreshold = Number(process.env.DATAHUB_LOW_BALANCE_GHS ?? 50);
@@ -93,6 +112,11 @@ export async function GET(req: NextRequest) {
       capabilities: {
         beneficiaryEndpointConfigured: Boolean(provider.submitBeneficiary),
         providerRefundConfigured: Boolean(provider.refundOrder),
+      },
+      datahubConfig: {
+        providerName: provider.name,
+        baseUrl: (process.env.DATAHUBGH_BASE_URL || "https://app.datahubgh.com/api/external").trim(),
+        maskedApiKey: maskSecret(process.env.DATAHUBGH_API_KEY ?? ""),
       },
       webhookConfig: {
         configured: Boolean(webhookSecret),

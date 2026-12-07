@@ -109,6 +109,7 @@ export interface OrderRecord {
 export interface ProviderStateRecord {
   walletBalanceGhs: number | null;
   lastBalanceUpdateAt: string | null;
+  balanceKnownFromProvider?: boolean;
   alertMessage: string | null;
   alertAt: string | null;
   alertHttpStatus: number | null;
@@ -814,11 +815,23 @@ export async function claimOrderForDelivery(
       return { claimed: false, order: current };
     }
 
+    const hasRealPlacement =
+      Boolean(current.providerOrderNumber) ||
+      (Boolean(current.providerReference) && current.providerReference !== current.reference);
+
     if (!allowRetryFromFailed && current.deliveryDispatched) {
       return { claimed: false, order: current };
     }
 
-    if (allowRetryFromFailed && current.status !== "FAILED" && current.status !== "QUEUED") {
+    if (
+      allowRetryFromFailed &&
+      current.status !== "FAILED" &&
+      current.status !== "QUEUED" &&
+      !(
+        (current.status === "PAID" || current.status === "DELIVERING") &&
+        !hasRealPlacement
+      )
+    ) {
       return { claimed: false, order: current };
     }
 

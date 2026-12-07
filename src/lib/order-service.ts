@@ -7,6 +7,7 @@ import {
   createOrderRecord,
   getOrderByReference,
   getAdminOrders,
+  getRecentProviderCallLogs,
   updateOrderRecord,
   claimOrderForDelivery,
   type OrderRecord,
@@ -436,14 +437,25 @@ const FAILURE_LOG_EVENTS = new Set([
 
 export function hasSuccessfulProviderPlacement(order: OrderRecord): boolean {
   if (Boolean(order.providerOrderNumber)) return true;
-  if (Boolean(order.providerReference) && order.providerReference !== order.reference) {
+  if (
+    Boolean(order.providerReference) &&
+    order.providerReference !== order.reference &&
+    !String(order.providerReference).startsWith("MOCK-")
+  ) {
     return true;
   }
-  return (order.logs ?? []).some(
-    (l) =>
-      l.event === "FULFILLMENT_DISPATCHED" &&
-      !/OrderNumber:\s*N\/A,\s*Ref:\s*N\/A/i.test(l.details || "")
-  );
+  return (order.logs ?? []).some((l) => {
+    if (l.event !== "FULFILLMENT_DISPATCHED") return false;
+    const details = l.details || "";
+    const hasNum = /OrderNumber:\s*(?!N\/A)[^\s,]+/i.test(details);
+    const refMatch = details.match(/Ref:\s*([^\s,()]+)/i);
+    const extractedRef = refMatch?.[1];
+    const hasRealRef =
+      Boolean(extractedRef) &&
+      extractedRef !== "N/A" &&
+      extractedRef !== order.reference;
+    return hasNum || hasRealRef;
+  });
 }
 
 /**
@@ -452,8 +464,20 @@ export function hasSuccessfulProviderPlacement(order: OrderRecord): boolean {
  * (awaiting provider delivery webhook).
  */
 export async function reconcilePreviousOrders(ordersInput?: OrderRecord[]): Promise<void> {
-  const orders = ordersInput ?? (await getAdminOrders());
+  const [orders, recentCalls] = await Promise.all([
+    ordersInput ? Promise.resolve(ordersInput) : getAdminOrders(),
+    getRecentProviderCallLogs(100).catch(() => []),
+  ]);
   const now = Date.now();
+
+  // Map latest /data-purchase call log per order reference
+  const latestPurchaseCallByOrder = new Map<string, (typeof recentCalls)[number]>();
+  for (const call of recentCalls) {
+    if (call.endpoint !== "/data-purchase" || !call.orderReference) continue;
+    if (!latestPurchaseCallByOrder.has(call.orderReference)) {
+      latestPurchaseCallByOrder.set(call.orderReference, call);
+    }
+  }
 
   // 1. Verify at most 4 recent (<2h) Paystack PENDING_PAYMENT orders in parallel to stay fast
   const pendingPaystackToVerify = orders
@@ -548,20 +572,35 @@ export async function reconcilePreviousOrders(ordersInput?: OrderRecord[]): Prom
         const dispatchAgeMs = Date.parse(o.dispatchedAt || o.paidAt || o.createdAt);
         const staleWithoutPlacement =
           Number.isFinite(dispatchAgeMs) && now - dispatchAgeMs > 2 * 60_000;
+        const purchaseCall = latestPurchaseCallByOrder.get(o.reference);
 
-        if (
-          o.status === "QUEUED" &&
-          !o.deliveryDispatched &&
+        if (purchaseCall && !purchaseCall.success && purchaseCall.httpStatus !== 429) {
+          await updateOrderRecord(
+            o.reference,
+            {
+              status: "FAILED",
+              providerStatus: "FAILED",
+              failureReason:
+                o.failureReason || purchaseCall.internalError || "Provider rejected order placement.",
+              needsAdminAttention: true,
+              flagReason: purchaseCall.internalError || "Order placement failed on DataHubGH.",
+              customerMessage: "Order placement failed with the provider.",
+            },
+            {
+              event: "RECONCILE_MARKED_FAILED",
+              details: `Provider call log showed HTTP ${purchaseCall.httpStatus}: ${purchaseCall.internalError || "Error"}`,
+            }
+          );
+        } else if (
+          (!purchaseCall || purchaseCall.httpStatus === 429) &&
           Number.isFinite(dispatchAgeMs) &&
           now - dispatchAgeMs > 45_000 &&
-          dispatchAttempts < 4
+          dispatchAttempts < 5
         ) {
+          // Paid order never sent to DataHubGH (or previously queued on 429) -> dispatch now
           dispatchAttempts++;
           await fulfillOrder(o.reference, true).catch(() => {});
-        } else if (o.status === "PAID" && !o.deliveryDispatched && staleWithoutPlacement && dispatchAttempts < 4) {
-          dispatchAttempts++;
-          await fulfillOrder(o.reference, false).catch(() => {});
-        } else if ((o.status === "DELIVERING" || (o.status === "PAID" && o.deliveryDispatched)) && staleWithoutPlacement) {
+        } else if (staleWithoutPlacement) {
           await updateOrderRecord(
             o.reference,
             {
