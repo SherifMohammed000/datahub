@@ -231,7 +231,7 @@ export default function BundleStore({
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
                   2. Select Network
                 </span>
-                <span className="text-[11px] text-slate-400 font-medium">5 Packages</span>
+                <span className="text-[11px] text-slate-400 font-medium">{networks.length} Networks</span>
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">

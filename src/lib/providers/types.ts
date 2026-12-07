@@ -1,6 +1,7 @@
 export type ProviderErrorCategory =
   | "AUTH"
   | "BAD_REQUEST"
+  | "INSUFFICIENT_BALANCE"
   | "NOT_FOUND"
   | "UNVERIFIED_RECIPIENT"
   | "RATE_LIMIT"
@@ -20,6 +21,40 @@ export interface ProviderResult {
   httpStatus?: number;
   errorCategory?: ProviderErrorCategory;
   notConfigured?: boolean;
+  autoRefundedToWallet?: boolean;
+  productCode?: string;
+}
+
+export interface ProviderProductItem {
+  code: string;
+  name: string;
+  kind: string;
+  network: string | null;
+  networkKey: string | null;
+  capacityGb: string | null;
+  listPrice: number;
+  agentDiscount: number;
+  price: number;
+  currency: string;
+}
+
+export interface ProviderBalanceResult {
+  success: boolean;
+  balanceGhs: number | null;
+  currency: string;
+  agent?: boolean;
+  message: string;
+  httpStatus?: number;
+  errorCategory?: ProviderErrorCategory;
+}
+
+export interface ProductAvailabilityResult {
+  available: boolean;
+  productCode?: string;
+  priceGhs?: number;
+  friendlyMessage: string;
+  internalMessage: string;
+  errorCategory?: ProviderErrorCategory;
 }
 
 export interface VerifyNumberResult {
@@ -44,15 +79,25 @@ export interface BundleItem {
 export interface DataProvider {
   name: string;
   fetchBundles?(networkCode: string): Promise<BundleItem[]>;
+  fetchProducts?(): Promise<ProviderProductItem[]>;
+  fetchBalance?(): Promise<ProviderBalanceResult>;
+  checkAvailability?(
+    networkCode: string,
+    bundleCode: string,
+    amountMb: number,
+    capacityOverride?: string,
+    orderRef?: string
+  ): Promise<ProductAvailabilityResult>;
   fulfillBundle(
     recipientPhone: string,
     networkCode: string,
     bundleCode: string,
     amountMb: number,
     orderRef: string,
-    capacityOverride?: string
+    capacityOverride?: string,
+    idempotencyKey?: string
   ): Promise<ProviderResult>;
-  checkStatus?(providerRef: string): Promise<ProviderResult>;
+  checkStatus?(providerRef: string, orderRef?: string): Promise<ProviderResult>;
   verifyNumber?(
     networkKey: string,
     recipientPhone: string,

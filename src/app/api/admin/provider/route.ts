@@ -6,6 +6,7 @@ import {
   getAdminOrders,
   flagStuckOrders,
   saveSmsSettings,
+  syncCatalogWithDataflowProducts,
   updateProviderState,
 } from "@/lib/firestore";
 import { getProviderRateLimitUsage } from "@/lib/rate-limit-provider";
@@ -15,70 +16,39 @@ import {
   getMnotifyStatusSummary,
   sendMnotifySms,
 } from "@/lib/notifications/mnotify";
-import { getWebhookSecret } from "@/lib/datahub-webhook";
 import { reconcilePreviousOrders } from "@/lib/order-service";
 import { maskSecret } from "@/lib/phone";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(req: NextRequest) {
+export async function GET() {
   if (!(await isAdmin())) {
     return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
   }
 
   try {
+    const provider = getProvider();
+
     await reconcilePreviousOrders();
     await flagStuckOrders(30);
 
-    const [providerState, rateLimitUsage, callLogs, allOrders] = await Promise.all([
+    // Refresh live wallet balance directly from DataflowGH GET /balance when available
+    if (provider.fetchBalance) {
+      await provider.fetchBalance().catch(() => {});
+    }
+
+    const [providerState, rateLimitUsage, callLogs, allOrders, products] = await Promise.all([
       getProviderState(),
       getProviderRateLimitUsage(),
       getRecentProviderCallLogs(50),
       getAdminOrders(),
+      provider.fetchProducts ? provider.fetchProducts().catch(() => []) : Promise.resolve([]),
     ]);
 
-    const webhookSecret = getWebhookSecret();
-    let cleanedProviderState = providerState;
-    const stateFixes: Record<string, unknown> = {};
-
-    if (
-      webhookSecret &&
-      providerState.alertMessage &&
-      providerState.alertMessage.toUpperCase().includes("WEBHOOK_SECRET")
-    ) {
-      cleanedProviderState = {
-        ...cleanedProviderState,
-        alertMessage: null,
-        alertAt: null,
-        alertHttpStatus: null,
-      };
-      stateFixes.alertMessage = null;
-      stateFixes.alertAt = null;
-      stateFixes.alertHttpStatus = null;
-    }
-
-    // Clear false 0.00 balance saved via the reverted manual Sync input
-    if (
-      cleanedProviderState.walletBalanceGhs === 0 &&
-      !cleanedProviderState.balanceKnownFromProvider
-    ) {
-      cleanedProviderState = {
-        ...cleanedProviderState,
-        walletBalanceGhs: null,
-        lastBalanceUpdateAt: null,
-      };
-      stateFixes.walletBalanceGhs = null;
-      stateFixes.lastBalanceUpdateAt = null;
-    }
-
-    if (Object.keys(stateFixes).length > 0) {
-      await updateProviderState(stateFixes).catch(() => {});
-    }
-
-    const lowBalanceThreshold = Number(process.env.DATAHUB_LOW_BALANCE_GHS ?? 50);
+    const lowBalanceThreshold = Number(process.env.DATAFLOW_LOW_BALANCE_GHS ?? 50);
     const isLowBalance =
-      cleanedProviderState.walletBalanceGhs !== null &&
-      cleanedProviderState.walletBalanceGhs <= lowBalanceThreshold;
+      providerState.walletBalanceGhs !== null &&
+      providerState.walletBalanceGhs <= lowBalanceThreshold;
 
     const attentionOrders = allOrders.filter(
       (o) =>
@@ -90,19 +60,10 @@ export async function GET(req: NextRequest) {
         (Boolean(o.supportReported) && !o.supportResolvedAt)
     );
 
-    const provider = getProvider();
-    const proto = req.headers.get("x-forwarded-proto") ?? "https";
-    const host = req.headers.get("host") ?? "your-domain.com";
-    const origin = `${proto}://${host}`;
-    const baseWebhookUrl = `${origin}/api/webhooks/datahubgh`;
-    const webhookUrl = webhookSecret
-      ? `${baseWebhookUrl}/${webhookSecret}`
-      : `${baseWebhookUrl}/<SET_DATAHUB_WEBHOOK_SECRET>`;
-
     return NextResponse.json({
       success: true,
       providerState: {
-        ...cleanedProviderState,
+        ...providerState,
         lowBalanceThresholdGhs: lowBalanceThreshold,
         isLowBalance,
       },
@@ -110,19 +71,16 @@ export async function GET(req: NextRequest) {
       callLogs,
       attentionOrders,
       capabilities: {
-        beneficiaryEndpointConfigured: Boolean(provider.submitBeneficiary),
-        providerRefundConfigured: Boolean(provider.refundOrder),
+        balanceEndpointConfigured: Boolean(provider.fetchBalance),
+        statusPollingConfigured: Boolean(provider.checkStatus),
+        productsSyncConfigured: Boolean(provider.fetchProducts),
       },
-      datahubConfig: {
+      providerConfig: {
         providerName: provider.name,
-        baseUrl: (process.env.DATAHUBGH_BASE_URL || "https://app.datahubgh.com/api/external").trim(),
-        maskedApiKey: maskSecret(process.env.DATAHUBGH_API_KEY ?? ""),
+        baseUrl: (process.env.DATAFLOWGH_BASE_URL || "https://www.dataflowgh.app/api/v1").trim(),
+        maskedApiKey: maskSecret(process.env.DATAFLOWGH_API_KEY ?? ""),
       },
-      webhookConfig: {
-        configured: Boolean(webhookSecret),
-        webhookUrl,
-        baseWebhookUrl,
-      },
+      providerProducts: products,
       mnotifyStatus: await getMnotifyStatusSummary(),
     });
   } catch (err) {
@@ -136,8 +94,9 @@ export async function GET(req: NextRequest) {
 
 /**
  * POST /api/admin/provider
- * - action === "test_sms": Send a live test SMS via mNotify Ghana v2
- * - default: Submit up to 30 Ghana phone numbers to DataHubGH POST /beneficiaries
+ * - action === "refresh_balance": Fetch live DataflowGH wallet balance
+ * - action === "sync_products": Sync Firestore catalog wholesale costs & availability with DataflowGH /products
+ * - action === "toggle_sms" / "save_sender_id" / "check_sender_status" / "test_sms": mNotify SMS controls
  */
 export async function POST(req: NextRequest) {
   if (!(await isAdmin())) {
@@ -146,6 +105,45 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json();
+
+    if (body.action === "refresh_balance") {
+      const provider = getProvider();
+      if (!provider.fetchBalance) {
+        return NextResponse.json(
+          { success: false, error: "Active provider does not support wallet balance lookup." },
+          { status: 400 }
+        );
+      }
+      const res = await provider.fetchBalance();
+      return NextResponse.json(
+        {
+          success: res.success,
+          balanceGhs: res.balanceGhs,
+          message: res.success && res.balanceGhs !== null
+            ? `Live DataflowGH balance synced: GH₵ ${res.balanceGhs.toFixed(2)}`
+            : res.message,
+        },
+        { status: res.success ? 200 : res.httpStatus || 400 }
+      );
+    }
+
+    if (body.action === "sync_products") {
+      const provider = getProvider();
+      if (!provider.fetchProducts) {
+        return NextResponse.json(
+          { success: false, error: "Active provider does not expose a products catalog." },
+          { status: 400 }
+        );
+      }
+      const products = await provider.fetchProducts();
+      const summary = await syncCatalogWithDataflowProducts(products);
+      return NextResponse.json({
+        success: true,
+        ...summary,
+        totalProviderProducts: products.length,
+        message: `Synced with DataflowGH: ${summary.updated} updated, ${summary.created} new (inactive until priced), ${summary.deactivated} unavailable deactivated.`,
+      });
+    }
 
     if (body.action === "toggle_sms") {
       const enabled = Boolean(body.enabled);
@@ -227,35 +225,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const rawInput = body.numbers;
-    const rawList = Array.isArray(rawInput)
-      ? rawInput.map(String)
-      : typeof rawInput === "string"
-      ? rawInput.split(/[\s,;]+/).filter(Boolean)
-      : [];
-
-    const provider = getProvider();
-    if (!provider.submitBeneficiary) {
-      return NextResponse.json(
-        { success: false, error: "Active provider does not support beneficiary submission." },
-        { status: 400 }
-      );
-    }
-
-    const res = await provider.submitBeneficiary(rawList);
     return NextResponse.json(
-      {
-        success: res.success,
-        message: res.message,
-        submittedNumbers: res.submittedNumbers ?? [],
-        invalidNumbers: res.invalidNumbers ?? [],
-      },
-      { status: res.success ? 200 : res.httpStatus || 400 }
+      { success: false, error: "Unsupported provider action." },
+      { status: 400 }
     );
   } catch (err) {
     console.error("[api/admin/provider POST]", err);
     return NextResponse.json(
-      { success: false, error: "Provider tools request failed." },
+      { success: false, error: err instanceof Error ? err.message : "Provider tools request failed." },
       { status: 500 }
     );
   }

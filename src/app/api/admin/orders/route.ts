@@ -3,11 +3,13 @@ import { isAdmin } from "@/lib/admin-auth";
 import { getAdminOrders, getOrderByReference, flagStuckOrders } from "@/lib/firestore";
 import { parseTimestamp } from "@/lib/format";
 import {
+  fulfillOrder,
   markCustomerManuallyRefunded,
   reconcilePreviousOrders,
   refundCustomerViaGateway,
   resendOrderSmsByAdmin,
   resolveOrderSupportReport,
+  syncOrderStatusFromProvider,
 } from "@/lib/order-service";
 
 const ADMIN_REFUND_WAIT_MS = 30 * 60_000;
@@ -152,6 +154,52 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { success: res.ok, message: res.message },
         { status: res.ok ? 200 : 400 }
+      );
+    }
+
+    if (action === "check_status") {
+      const res = await syncOrderStatusFromProvider(ref);
+      return NextResponse.json(
+        { success: res.ok, status: res.status, message: res.message },
+        { status: res.ok ? 200 : 400 }
+      );
+    }
+
+    if (action === "retry_fulfillment") {
+      const order = await getOrderByReference(ref);
+      if (!order) {
+        return NextResponse.json({ success: false, message: "Order not found" }, { status: 404 });
+      }
+      if (!order.paidAt) {
+        return NextResponse.json(
+          { success: false, message: "Order has no confirmed payment." },
+          { status: 400 }
+        );
+      }
+      if (order.status === "DELIVERED" || order.status === "CANCELLED") {
+        return NextResponse.json(
+          { success: false, message: `Order is already ${order.status}.` },
+          { status: 400 }
+        );
+      }
+      if (order.status === "DELIVERING" && order.providerReference) {
+        return NextResponse.json(
+          { success: false, message: "Order is already on DataflowGH — use Check Status instead." },
+          { status: 400 }
+        );
+      }
+      const res = await fulfillOrder(ref, true);
+      return NextResponse.json(
+        {
+          success: res.ok || Boolean(res.queued),
+          status: res.status,
+          message: res.ok
+            ? `Order dispatched (${res.status}).`
+            : res.queued
+            ? "Order queued for retry."
+            : res.message || "Retry attempt failed — check order timeline.",
+        },
+        { status: res.ok || res.queued ? 200 : 400 }
       );
     }
 

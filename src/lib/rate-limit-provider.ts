@@ -1,6 +1,6 @@
 import { getFirestoreDb } from "./firestore";
 
-export type DatahubEndpoint = "/verify" | "/beneficiaries" | "/data-purchase" | "/refund";
+export type DataflowEndpoint = "/orders" | "/orders/status" | "/products" | "/balance";
 
 function envInt(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -11,25 +11,29 @@ function envInt(name: string, fallback: number): number {
 
 export function getRateLimitConfig() {
   return {
-    overallPerMin: envInt("DATAHUB_LIMIT_PER_MIN", 60),
-    overallPerHour: envInt("DATAHUB_LIMIT_PER_HOUR", 1000),
-    overallPerDay: envInt("DATAHUB_LIMIT_PER_DAY", 10000),
+    overallPerMin: envInt("DATAFLOW_LIMIT_PER_MIN", 200),
+    overallPerHour: envInt("DATAFLOW_LIMIT_PER_HOUR", 5000),
+    overallPerDay: envInt("DATAFLOW_LIMIT_PER_DAY", 50000),
     endpointsPerMin: {
-      "/verify": envInt("DATAHUB_LIMIT_VERIFY_PER_MIN", 30),
-      "/beneficiaries": envInt("DATAHUB_LIMIT_BENEFICIARIES_PER_MIN", 20),
-      "/data-purchase": envInt("DATAHUB_LIMIT_PURCHASE_PER_MIN", 30),
-      "/refund": envInt("DATAHUB_LIMIT_REFUND_PER_MIN", 10),
-    } as Record<DatahubEndpoint, number>,
+      "/orders": envInt("DATAFLOW_LIMIT_ORDERS_PER_MIN", 20),
+      "/orders/status": envInt("DATAFLOW_LIMIT_STATUS_PER_MIN", 120),
+      "/products": envInt("DATAFLOW_LIMIT_PRODUCTS_PER_MIN", 60),
+      "/balance": envInt("DATAFLOW_LIMIT_BALANCE_PER_MIN", 60),
+    } as Record<DataflowEndpoint, number>,
   };
 }
 
 function getBucketKeys(now = new Date()) {
   const iso = now.toISOString(); // YYYY-MM-DDTHH:MM:SS.sssZ
   return {
-    minuteKey: `min_${iso.slice(0, 16)}`, // YYYY-MM-DDTHH:MM
-    hourKey: `hr_${iso.slice(0, 13)}`,    // YYYY-MM-DDTHH
-    dayKey: `day_${iso.slice(0, 10)}`,    // YYYY-MM-DD
+    minuteKey: `df_min_${iso.slice(0, 16)}`, // YYYY-MM-DDTHH:MM
+    hourKey: `df_hr_${iso.slice(0, 13)}`,    // YYYY-MM-DDTHH
+    dayKey: `df_day_${iso.slice(0, 10)}`,    // YYYY-MM-DD
   };
+}
+
+function endpointField(endpoint: DataflowEndpoint): string {
+  return `ep_${endpoint.replace(/^\//, "").replace(/\//g, "_")}`;
 }
 
 export interface RateLimitCheckResult {
@@ -39,11 +43,11 @@ export interface RateLimitCheckResult {
 }
 
 /**
- * Firestore-backed rate limiter safe for Vercel serverless cold starts & concurrency.
- * Checks overall (min/hr/day) and per-endpoint (min) limits atomically.
+ * Firestore-backed rate limiter aligned with DataflowGH API limits:
+ * POST /orders (20/min), GET /orders/{ref} (120/min), GET /products & /balance (60/min).
  */
 export async function consumeProviderRateLimit(
-  endpoint: DatahubEndpoint
+  endpoint: DataflowEndpoint
 ): Promise<RateLimitCheckResult> {
   const cfg = getRateLimitConfig();
   const db = getFirestoreDb();
@@ -69,7 +73,7 @@ export async function consumeProviderRateLimit(
       const overallHr = hrData.total ?? 0;
       const overallDay = dayData.total ?? 0;
 
-      const epField = `ep_${endpoint.replace("/", "")}`;
+      const epField = endpointField(endpoint);
       const epMin = minData[epField] ?? 0;
       const epLimit = cfg.endpointsPerMin[endpoint];
 
@@ -77,7 +81,7 @@ export async function consumeProviderRateLimit(
         return { allowed: false, reason: "Overall provider per-minute limit reached", retryAfterSeconds: 60 };
       }
       if (epMin >= epLimit) {
-        return { allowed: false, reason: `Endpoint ${endpoint} per-minute limit reached`, retryAfterSeconds: 60 };
+        return { allowed: false, reason: `Endpoint ${endpoint} per-minute limit (${epLimit}/min) reached`, retryAfterSeconds: 60 };
       }
       if (overallHr >= cfg.overallPerHour) {
         return { allowed: false, reason: "Overall provider hourly limit reached", retryAfterSeconds: 600 };
@@ -102,7 +106,6 @@ export async function consumeProviderRateLimit(
       return { allowed: true };
     });
   } catch (err) {
-    // Fail open if rate-limit counter doc hits transient error so paid orders aren't silently dropped
     console.error("[rate-limit-provider]", err);
     return { allowed: true };
   }
@@ -113,7 +116,7 @@ export interface RateLimitUsageSummary {
   hour: { used: number; limit: number };
   day: { used: number; limit: number };
   endpointsPerMinute: {
-    endpoint: DatahubEndpoint;
+    endpoint: DataflowEndpoint;
     used: number;
     limit: number;
   }[];
@@ -134,7 +137,7 @@ export async function getProviderRateLimitUsage(): Promise<RateLimitUsageSummary
   const hrData = hrSnap.exists ? (hrSnap.data() as Record<string, number>) : {};
   const dayData = daySnap.exists ? (daySnap.data() as Record<string, number>) : {};
 
-  const endpoints: DatahubEndpoint[] = ["/verify", "/beneficiaries", "/data-purchase", "/refund"];
+  const endpoints: DataflowEndpoint[] = ["/orders", "/orders/status", "/products", "/balance"];
 
   return {
     minute: { used: minData.total ?? 0, limit: cfg.overallPerMin },
@@ -142,7 +145,7 @@ export async function getProviderRateLimitUsage(): Promise<RateLimitUsageSummary
     day: { used: dayData.total ?? 0, limit: cfg.overallPerDay },
     endpointsPerMinute: endpoints.map((ep) => ({
       endpoint: ep,
-      used: minData[`ep_${ep.replace("/", "")}`] ?? 0,
+      used: minData[endpointField(ep)] ?? 0,
       limit: cfg.endpointsPerMin[ep],
     })),
   };

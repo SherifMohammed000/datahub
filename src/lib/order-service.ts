@@ -48,8 +48,24 @@ export async function createOrder(params: CreateOrderParams) {
   const provider = getProvider();
   const orderRef = generateRef("ORD");
 
-  // Pre-payment verification for MTN ("YELLO") and MTN XPRESS ("mtn_xpress")
-  if (
+  // Pre-payment availability check against active provider (e.g. DataflowGH GET /products)
+  if (provider.checkAvailability) {
+    const availRes = await provider.checkAvailability(
+      network.networkKey,
+      bundle.code,
+      bundle.dataAmountMb,
+      bundle.capacity,
+      orderRef
+    );
+
+    if (!availRes.available) {
+      return {
+        ok: false,
+        error: availRes.friendlyMessage,
+        beneficiaryNotConfigured: true,
+      };
+    }
+  } else if (
     (network.networkKey === "YELLO" || network.networkKey === "mtn_xpress") &&
     provider.verifyNumber
   ) {
@@ -61,24 +77,6 @@ export async function createOrder(params: CreateOrderParams) {
     );
 
     if (!verifyRes.success || !verifyRes.verified) {
-      if (
-        verifyRes.errorCategory === "UNVERIFIED_RECIPIENT" &&
-        provider.submitBeneficiary
-      ) {
-        const subRes = await provider.submitBeneficiary(
-          [validRecipient.clean],
-          orderRef
-        );
-        if (subRes.success) {
-          return {
-            ok: false,
-            error:
-              "This MTN number is not yet approved on our beneficiary list. We have automatically submitted it for approval — please try again shortly. No payment was taken.",
-            beneficiarySubmitted: true,
-          };
-        }
-      }
-
       return {
         ok: false,
         error: verifyRes.friendlyMessage,
@@ -379,7 +377,8 @@ export async function markCustomerManuallyRefunded(
 }
 
 /**
- * Self-refund an eligible PROCESSING/WAITING wallet order via DataHubGH /refund.
+ * Self-refund via provider API (when supported by active provider).
+ * Note: DataflowGH automatically refunds failed orders to your DataflowGH wallet.
  */
 export async function refundProviderViaClient(
   orderRef: string
@@ -393,13 +392,17 @@ export async function refundProviderViaClient(
 
   const provider = getProvider(order.dataProvider);
   if (!provider.refundOrder) {
-    return { ok: false, notConfigured: true, message: "Provider refund not supported." };
+    return {
+      ok: false,
+      notConfigured: true,
+      message: "DataflowGH refunds failed orders to your wallet automatically.",
+    };
   }
 
   if (!order.providerReference && !order.providerOrderNumber) {
     return {
       ok: false,
-      message: "Order has no provider reference or order number (may not have reached DataHubGH).",
+      message: "Order has no provider reference (may not have reached the provider).",
     };
   }
 
@@ -428,6 +431,115 @@ export async function refundProviderViaClient(
   );
 
   return { ok: res.success, message: res.message };
+}
+
+/**
+ * Poll the active provider (e.g. DataflowGH GET /orders/{reference}) for an in-flight DELIVERING order
+ * and transition it to DELIVERED, NEEDS_REVIEW, or FAILED.
+ */
+export async function syncOrderStatusFromProvider(
+  orderRef: string
+): Promise<{ ok: boolean; status: string; message: string }> {
+  const order = await getOrderByReference(orderRef);
+  if (!order) return { ok: false, status: "FAILED", message: "Order not found." };
+  if (order.status === "DELIVERED" || order.status === "CANCELLED") {
+    return { ok: true, status: order.status, message: `Order is already ${order.status}.` };
+  }
+  if (!order.providerReference) {
+    return { ok: false, status: order.status, message: "Order has no provider reference yet." };
+  }
+
+  const provider = getProvider(order.dataProvider);
+  if (!provider.checkStatus) {
+    return { ok: false, status: order.status, message: "Active provider does not support status polling." };
+  }
+
+  const nowIso = new Date().toISOString();
+  const res = await provider.checkStatus(order.providerReference, order.reference);
+
+  if (res.status === "COMPLETED") {
+    const updated = await updateOrderRecord(
+      order.reference,
+      {
+        status: "DELIVERED",
+        providerStatus: "SUCCESSFUL",
+        lastStatusCheckAt: nowIso,
+        fulfilledAt: order.fulfilledAt ?? nowIso,
+        isStuck: false,
+        needsAdminAttention: false,
+        flagReason: null,
+        customerMessage: "Your data bundle has been delivered!",
+      },
+      {
+        event: "PROVIDER_STATUS_DELIVERED",
+        details: `Confirmed successful delivery on ${provider.name} (Ref=${order.providerReference}).`,
+      }
+    );
+
+    try {
+      await sendOrderDeliverySms(updated ?? order);
+    } catch (err) {
+      console.error("[mnotify delivery sms error]", err);
+    }
+
+    return { ok: true, status: "DELIVERED", message: "Data bundle delivered!" };
+  }
+
+  if (res.status === "FAILED") {
+    await updateOrderRecord(
+      order.reference,
+      {
+        status: "FAILED",
+        providerStatus: res.errorCategory === "NOT_FOUND" ? "NOT_FOUND" : "FAILED",
+        lastStatusCheckAt: nowIso,
+        providerRefundStatus: res.autoRefundedToWallet ? "REFUNDED" : order.providerRefundStatus,
+        isStuck: false,
+        needsAdminAttention: true,
+        failureReason: res.message,
+        flagReason: res.autoRefundedToWallet
+          ? "Provider delivery failed (auto-refunded to provider wallet). Retry or refund customer."
+          : res.message,
+        customerMessage:
+          res.friendlyMessage ||
+          "We could not complete your bundle delivery. Our team has been notified to assist or refund you.",
+      },
+      {
+        event: "PROVIDER_STATUS_FAILED",
+        details: res.message,
+      }
+    );
+    await provider.fetchBalance?.().catch(() => {});
+    return { ok: true, status: "FAILED", message: res.message };
+  }
+
+  const nextProviderStatus = res.message || order.providerStatus || "PROCESSING";
+  const isNeedsReview = nextProviderStatus === "NEEDS_REVIEW";
+  await updateOrderRecord(
+    order.reference,
+    {
+      lastStatusCheckAt: nowIso,
+      providerStatus: nextProviderStatus,
+      ...(isNeedsReview
+        ? {
+            needsAdminAttention: true,
+            flagReason: "DataflowGH marked order needs_review — verify on DataflowGH dashboard.",
+            customerMessage: "Your order is under provider review.",
+          }
+        : {}),
+    },
+    isNeedsReview && order.providerStatus !== "NEEDS_REVIEW"
+      ? {
+          event: "PROVIDER_STATUS_NEEDS_REVIEW",
+          details: `DataflowGH returned status=needs_review for ${order.providerReference}.`,
+        }
+      : undefined
+  );
+
+  return {
+    ok: true,
+    status: order.status,
+    message: isNeedsReview ? "Order is under review on DataflowGH." : "Still processing on DataflowGH.",
+  };
 }
 
 const FAILURE_LOG_EVENTS = new Set([
@@ -477,10 +589,12 @@ export async function reconcilePreviousOrders(ordersInput?: OrderRecord[]): Prom
   ]);
   const now = Date.now();
 
-  // Map latest /data-purchase call log per order reference
+  // Map latest purchase call log per order reference (/orders for DataflowGH, /data-purchase for legacy)
   const latestPurchaseCallByOrder = new Map<string, (typeof recentCalls)[number]>();
   for (const call of recentCalls) {
-    if (call.endpoint !== "/data-purchase" || !call.orderReference) continue;
+    if ((call.endpoint !== "/orders" && call.endpoint !== "/data-purchase") || !call.orderReference) {
+      continue;
+    }
     if (!latestPurchaseCallByOrder.has(call.orderReference)) {
       latestPurchaseCallByOrder.set(call.orderReference, call);
     }
@@ -499,6 +613,25 @@ export async function reconcilePreviousOrders(ordersInput?: OrderRecord[]): Prom
   if (pendingPaystackToVerify.length > 0) {
     await Promise.allSettled(
       pendingPaystackToVerify.map((o) => verifyAndSyncOrderPayment(o.reference))
+    );
+  }
+
+  // 2. Poll active DELIVERING orders with DataflowGH GET /orders/{reference}
+  const minPollGapMs = ordersInput ? 4_000 : 12_000;
+  const deliveringToPoll = orders
+    .filter((o) => {
+      if (o.status !== "DELIVERING" || !o.providerReference) return false;
+      if (o.dataProvider === "mock" || o.dataProvider === "datahubgh") return false;
+      const prov = getProvider(o.dataProvider);
+      if (!prov.checkStatus) return false;
+      const lastCheckMs = o.lastStatusCheckAt ? Date.parse(o.lastStatusCheckAt) : 0;
+      return !Number.isFinite(lastCheckMs) || now - lastCheckMs >= minPollGapMs;
+    })
+    .slice(0, 10);
+
+  if (deliveringToPoll.length > 0) {
+    await Promise.allSettled(
+      deliveringToPoll.map((o) => syncOrderStatusFromProvider(o.reference))
     );
   }
 
@@ -582,7 +715,11 @@ export async function reconcilePreviousOrders(ordersInput?: OrderRecord[]): Prom
           Number.isFinite(dispatchAgeMs) && now - dispatchAgeMs > 2 * 60_000;
         const purchaseCall = latestPurchaseCallByOrder.get(o.reference);
 
-        if (purchaseCall && !purchaseCall.success && purchaseCall.httpStatus !== 429) {
+        const retryableHttp =
+          purchaseCall?.httpStatus === 429 ||
+          (purchaseCall?.httpStatus === 503 && (o.deliveryAttempts ?? 0) < 5);
+
+        if (purchaseCall && !purchaseCall.success && !retryableHttp) {
           await updateOrderRecord(
             o.reference,
             {
@@ -591,7 +728,7 @@ export async function reconcilePreviousOrders(ordersInput?: OrderRecord[]): Prom
               failureReason:
                 o.failureReason || purchaseCall.internalError || "Provider rejected order placement.",
               needsAdminAttention: true,
-              flagReason: purchaseCall.internalError || "Order placement failed on DataHubGH.",
+              flagReason: purchaseCall.internalError || "Order placement failed on DataflowGH.",
               customerMessage: "Order placement failed with the provider.",
             },
             {
@@ -600,12 +737,12 @@ export async function reconcilePreviousOrders(ordersInput?: OrderRecord[]): Prom
             }
           );
         } else if (
-          (!purchaseCall || purchaseCall.httpStatus === 429) &&
+          (!purchaseCall || retryableHttp) &&
           Number.isFinite(dispatchAgeMs) &&
           now - dispatchAgeMs > 45_000 &&
           dispatchAttempts < 5
         ) {
-          // Paid order never sent to DataHubGH (or previously queued on 429) -> dispatch now
+          // Paid order never sent to DataflowGH (or queued on 429/503) -> dispatch now
           dispatchAttempts++;
           await fulfillOrder(o.reference, true).catch(() => {});
         } else if (staleWithoutPlacement) {
@@ -765,16 +902,31 @@ export async function fulfillOrder(orderRef: string, allowRetryFromFailed = fals
   }
 
   const provider = getProvider(order.dataProvider);
+  const wasAmbiguousTimeout = (order.logs ?? []).some(
+    (l) => l.event === "FULFILLMENT_AMBIGUOUS_ERROR" || l.event === "ORDER_QUEUED_RETRY"
+  );
+  const idempotencyKey =
+    allowRetryFromFailed && !wasAmbiguousTimeout && order.providerIdempotencyKey
+      ? `${order.reference}.r${order.deliveryAttempts}`
+      : order.providerIdempotencyKey || order.reference;
+
+  if (order.providerIdempotencyKey !== idempotencyKey) {
+    await updateOrderRecord(order.reference, {
+      providerIdempotencyKey: idempotencyKey,
+    });
+  }
+
   const result = await provider.fulfillBundle(
     order.recipientPhone,
     order.networkKey,
     order.bundleCode,
     order.dataAmountMb,
     order.reference,
-    order.capacity
+    order.capacity,
+    idempotencyKey
   );
 
-  // 1. Immediate synchronous completion (e.g. mock provider)
+  // 1. Immediate synchronous completion (e.g. mock provider or instant fulfillment)
   if (result.success && result.status === "COMPLETED") {
     await updateOrderRecord(
       order.reference,
@@ -783,6 +935,7 @@ export async function fulfillOrder(orderRef: string, allowRetryFromFailed = fals
         providerStatus: "SUCCESSFUL",
         providerOrderNumber: result.orderNumber ?? order.providerOrderNumber,
         providerReference: result.reference ?? order.providerReference,
+        providerProductCode: result.productCode ?? order.providerProductCode,
         fulfilledAt: new Date().toISOString(),
         needsAdminAttention: false,
         isStuck: false,
@@ -791,7 +944,7 @@ export async function fulfillOrder(orderRef: string, allowRetryFromFailed = fals
       },
       {
         event: "FULFILLMENT_SUCCESS",
-        details: `Provider ${order.dataProvider} delivered (Ref: ${result.reference})`,
+        details: `Provider ${provider.name} delivered (Ref: ${result.reference})`,
       }
     );
     try {
@@ -802,8 +955,9 @@ export async function fulfillOrder(orderRef: string, allowRetryFromFailed = fals
     return { ok: true, status: "DELIVERED" };
   }
 
-  // 2. Async in-progress (DataHubGH returned INITIATED / PENDING / PROCESSING)
+  // 2. Async in-progress (DataflowGH returned processing / needs_review)
   if (result.success) {
+    const isNeedsReview = result.message === "NEEDS_REVIEW";
     await updateOrderRecord(
       order.reference,
       {
@@ -811,18 +965,30 @@ export async function fulfillOrder(orderRef: string, allowRetryFromFailed = fals
         providerStatus: result.message || "PROCESSING",
         providerOrderNumber: result.orderNumber ?? order.providerOrderNumber,
         providerReference: result.reference ?? order.providerReference,
-        customerMessage: "Order placed with provider — waiting for bundle delivery.",
+        providerProductCode: result.productCode ?? order.providerProductCode,
+        ...(isNeedsReview
+          ? {
+              needsAdminAttention: true,
+              flagReason: "DataflowGH returned needs_review — check DataflowGH dashboard.",
+            }
+          : {}),
+        customerMessage: isNeedsReview
+          ? "Your order is under provider review."
+          : "Order placed with provider — waiting for bundle delivery.",
       },
       {
         event: "FULFILLMENT_DISPATCHED",
-        details: `OrderNumber: ${result.orderNumber ?? "N/A"}, Ref: ${result.reference ?? "N/A"} (${result.message})`,
+        details: `Ref: ${result.reference ?? "N/A"} (${result.message})`,
       }
     );
     return { ok: true, status: "DELIVERING" };
   }
 
-  // 3. Rate limited (429 / local rate limit) -> mark QUEUED, release deliveryDispatched lock
-  if (result.errorCategory === "RATE_LIMIT") {
+  // 3. Rate limited (429) or temporary 503 SUPPLIER_UNAVAILABLE -> queue & retry safely with SAME idempotencyKey
+  if (
+    result.errorCategory === "RATE_LIMIT" ||
+    (result.errorCategory === "SERVER_ERROR" && (order.deliveryAttempts ?? 1) < 5)
+  ) {
     await updateOrderRecord(
       order.reference,
       {
@@ -833,14 +999,17 @@ export async function fulfillOrder(orderRef: string, allowRetryFromFailed = fals
           "High traffic right now — your paid order is queued and will be delivered shortly.",
       },
       {
-        event: "ORDER_QUEUED_RATE_LIMIT",
+        event:
+          result.errorCategory === "RATE_LIMIT"
+            ? "ORDER_QUEUED_RATE_LIMIT"
+            : "ORDER_QUEUED_RETRY",
         details: result.message,
       }
     );
     return { ok: false, queued: true, status: "QUEUED" };
   }
 
-  // 4. Post-payment 422 -> refund customer through payment gateway & flag order
+  // 4. Post-payment RECIPIENT_NOT_ELIGIBLE (409) -> refund customer through Paystack & flag order
   if (result.errorCategory === "UNVERIFIED_RECIPIENT") {
     await updateOrderRecord(
       order.reference,
@@ -849,21 +1018,21 @@ export async function fulfillOrder(orderRef: string, allowRetryFromFailed = fals
         providerStatus: "FAILED",
         failureReason: result.message,
         needsAdminAttention: true,
-        flagReason: "Post-payment 422: MTN recipient not on beneficiary list. Customer refund triggered.",
+        flagReason: "Recipient not eligible for this bundle. Customer refund triggered.",
         customerMessage:
-          "This MTN number is not eligible on our beneficiary list. A refund has been initiated to your payment wallet.",
+          "This recipient number cannot receive this bundle. A refund has been initiated to your payment wallet.",
       },
       {
         event: "FULFILLMENT_422_UNVERIFIED",
         details: result.message,
       }
     );
-    await refundCustomerViaGateway(order.reference, "MTN recipient 422 unverified");
+    await refundCustomerViaGateway(order.reference, "Recipient number ineligible for bundle");
     return { ok: false, status: "FAILED" };
   }
 
-  // 5. HTTP 500 / Timeout -> ambiguous state, flag admin to verify before retry so nothing delivers twice
-  if (result.errorCategory === "SERVER_ERROR" || result.errorCategory === "TIMEOUT") {
+  // 5. Timeout / 503 exhausted -> flag admin; retry uses SAME idempotencyKey so it never buys twice
+  if (result.errorCategory === "SERVER_ERROR" || result.errorCategory === "TIMEOUT" || result.errorCategory === "NETWORK") {
     await updateOrderRecord(
       order.reference,
       {
@@ -871,7 +1040,7 @@ export async function fulfillOrder(orderRef: string, allowRetryFromFailed = fals
         failureReason: result.message,
         needsAdminAttention: true,
         flagReason:
-          "Ambiguous 500/Timeout — check DataHubGH dashboard to confirm whether purchase went through before retrying.",
+          "Timeout/503 — retry safely with SAME idempotencyKey (returns original order instead of buying twice).",
         customerMessage:
           "We are verifying your delivery status with the provider. Please check back shortly.",
       },
@@ -883,17 +1052,21 @@ export async function fulfillOrder(orderRef: string, allowRetryFromFailed = fals
     return { ok: false, status: "FAILED" };
   }
 
-  // 6. Auth (401/403) / Bad Request (400) / Other failures -> Flag admin, never auto-retry
+  // 6. Auth (401) / Insufficient Balance (402) / Bad Request (400) / Not Found (404/409) -> Flag admin
   await updateOrderRecord(
     order.reference,
     {
       status: "FAILED",
       providerStatus: "FAILED",
+      providerReference: result.reference ?? order.providerReference,
+      providerRefundStatus: result.autoRefundedToWallet ? "REFUNDED" : order.providerRefundStatus,
       failureReason: result.message,
       needsAdminAttention: true,
       flagReason:
         result.errorCategory === "AUTH"
-          ? `Provider Auth Error (401/403) — ${result.message}`
+          ? `Provider Auth Error (401) — ${result.message}`
+          : result.errorCategory === "INSUFFICIENT_BALANCE"
+          ? `Top up DataflowGH wallet (402) — ${result.message}`
           : result.message,
       customerMessage:
         result.friendlyMessage ||

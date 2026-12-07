@@ -1,15 +1,26 @@
 import type { DataProvider } from "./types";
 import { mockProvider } from "./mock";
 import { genericProvider } from "./generic";
-import { datahubGhProvider } from "./datahubgh";
+import { dataflowGhProvider } from "./dataflowgh";
 
-export type { DataProvider, BundleItem, ProviderResult } from "./types";
+export type {
+  DataProvider,
+  BundleItem,
+  ProviderResult,
+  ProviderProductItem,
+  ProviderBalanceResult,
+  ProductAvailabilityResult,
+} from "./types";
 
 export function getProvider(name?: string): DataProvider {
-  const target = (name ?? process.env.DATA_PROVIDER ?? "mock").toLowerCase();
+  const configured = (process.env.DATA_PROVIDER ?? "mock").toLowerCase();
+  const target = (name ?? configured).toLowerCase();
   switch (target) {
+    case "dataflowgh":
+      return dataflowGhProvider;
     case "datahubgh":
-      return datahubGhProvider;
+      // Legacy order records from DataHubGH route to the active configured provider (never silent mock in prod)
+      return configured === "mock" ? mockProvider : configured === "generic" ? genericProvider : dataflowGhProvider;
     case "generic":
       return genericProvider;
     default:

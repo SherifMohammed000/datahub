@@ -126,19 +126,24 @@ interface ProviderToolsData {
   }[];
   attentionOrders: AdminOrder[];
   capabilities: {
-    beneficiaryEndpointConfigured: boolean;
-    providerRefundConfigured: boolean;
+    balanceEndpointConfigured: boolean;
+    statusPollingConfigured: boolean;
+    productsSyncConfigured: boolean;
   };
-  datahubConfig?: {
+  providerConfig?: {
     providerName: string;
     baseUrl: string;
     maskedApiKey: string;
   };
-  webhookConfig?: {
-    configured: boolean;
-    webhookUrl: string;
-    baseWebhookUrl: string;
-  };
+  providerProducts?: {
+    code: string;
+    name: string;
+    network: string | null;
+    networkKey: string | null;
+    capacityGb: string | null;
+    price: number;
+    currency: string;
+  }[];
   mnotifyStatus?: {
     configured: boolean;
     enabled?: boolean;
@@ -191,8 +196,8 @@ export default function AdminDashboardPage() {
   // Provider tools state
   const [providerData, setProviderData] = useState<ProviderToolsData | null>(null);
   const [loadingProvider, setLoadingProvider] = useState(false);
-  const [beneficiaryInput, setBeneficiaryInput] = useState("");
-  const [submittingBeneficiaries, setSubmittingBeneficiaries] = useState(false);
+  const [refreshingBalance, setRefreshingBalance] = useState(false);
+  const [syncingProducts, setSyncingProducts] = useState(false);
   const [testSmsPhone, setTestSmsPhone] = useState("");
   const [sendingTestSms, setSendingTestSms] = useState(false);
   const [senderIdInput, setSenderIdInput] = useState("");
@@ -319,6 +324,8 @@ export default function AdminDashboardPage() {
   const runOrderAction = async (
     orderId: string,
     action:
+      | "check_status"
+      | "retry_fulfillment"
       | "refund_customer"
       | "mark_customer_refunded"
       | "resolve_support"
@@ -429,38 +436,50 @@ export default function AdminDashboardPage() {
     }
   };
 
-  const handleSubmitBeneficiaries = async (customNumbers?: string[]) => {
-    const payload = customNumbers ?? beneficiaryInput;
-    if (
-      (Array.isArray(payload) && payload.length === 0) ||
-      (typeof payload === "string" && !payload.trim())
-    ) {
-      setActionFeedback("Enter at least one 10-digit MTN phone number.");
-      return;
-    }
-
-    setSubmittingBeneficiaries(true);
+  const handleRefreshBalance = async () => {
+    setRefreshingBalance(true);
     setActionFeedback("");
     try {
       const res = await fetch("/api/admin/provider", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ numbers: payload }),
+        body: JSON.stringify({ action: "refresh_balance" }),
       });
       const data = await res.json();
       setActionFeedback(
-        data.message || data.error || (res.ok ? "Beneficiaries submitted." : "Submission failed.")
+        data.message || data.error || (res.ok ? "Balance refreshed." : "Failed to refresh balance.")
       );
-      if (res.ok && !customNumbers) {
-        setBeneficiaryInput("");
-      }
       if (activeTab === "provider") {
         await fetchProviderTools();
       }
     } catch {
-      setActionFeedback("Failed to submit beneficiaries. Please try again.");
+      setActionFeedback("Failed to refresh DataflowGH balance.");
     } finally {
-      setSubmittingBeneficiaries(false);
+      setRefreshingBalance(false);
+    }
+  };
+
+  const handleSyncProducts = async () => {
+    setSyncingProducts(true);
+    setActionFeedback("");
+    try {
+      const res = await fetch("/api/admin/provider", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "sync_products" }),
+      });
+      const data = await res.json();
+      setActionFeedback(
+        data.message || data.error || (res.ok ? "Catalog synced." : "Catalog sync failed.")
+      );
+      await Promise.all([
+        activeTab === "provider" ? fetchProviderTools() : Promise.resolve(),
+        fetchBundles(),
+      ]);
+    } catch {
+      setActionFeedback("Failed to sync catalog from DataflowGH.");
+    } finally {
+      setSyncingProducts(false);
     }
   };
 
@@ -907,7 +926,7 @@ export default function AdminDashboardPage() {
                           Provider Order#
                         </span>
                         <span className="font-mono font-semibold text-slate-700">
-                          {o.providerOrderNumber || o.providerReference || "None (Not placed on DataHubGH)"}
+                          {o.providerOrderNumber || o.providerReference || "None (Not placed on provider)"}
                         </span>
                       </div>
                     </div>
@@ -1322,13 +1341,23 @@ export default function AdminDashboardPage() {
                 >
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                      DataHubGH Wallet Balance
+                      DataflowGH Wallet Balance
                     </span>
-                    {providerData.providerState.isLowBalance && (
-                      <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-red-600 text-white">
-                        Low Balance Warning
-                      </span>
-                    )}
+                    <div className="flex items-center gap-2">
+                      {providerData.providerState.isLowBalance && (
+                        <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-red-600 text-white">
+                          Low Balance Warning
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleRefreshBalance}
+                        disabled={refreshingBalance || !providerData.capabilities.balanceEndpointConfigured}
+                        className="min-h-[32px] px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold disabled:opacity-50"
+                      >
+                        {refreshingBalance ? "Syncing..." : "↻ Refresh"}
+                      </button>
+                    </div>
                   </div>
                   <div className="text-3xl font-black text-slate-900">
                     {providerData.providerState.walletBalanceGhs !== null
@@ -1339,11 +1368,11 @@ export default function AdminDashboardPage() {
                     Alert threshold: GH₵ {providerData.providerState.lowBalanceThresholdGhs.toFixed(2)} •{" "}
                     {providerData.providerState.lastBalanceUpdateAt
                       ? `Updated ${formatGhanaDateTime(providerData.providerState.lastBalanceUpdateAt)}`
-                      : "Captured from /data-purchase responses"}
+                      : "Fetched from DataflowGH GET /balance"}
                   </p>
                 </div>
 
-                {/* Unconfirmed Endpoints & Auth Alerts */}
+                {/* Provider Status & Endpoints */}
                 <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-sm space-y-2.5 text-xs">
                   <span className="text-xs font-bold uppercase tracking-wider text-slate-500 block">
                     Provider Status & Endpoints
@@ -1356,61 +1385,28 @@ export default function AdminDashboardPage() {
                   <div className="flex justify-between py-1 border-b border-slate-100">
                     <span className="text-slate-500">Active Provider / Key</span>
                     <span className="font-mono font-bold text-slate-800">
-                      {providerData.datahubConfig?.providerName || "unknown"} ({providerData.datahubConfig?.maskedApiKey || "—"})
+                      {providerData.providerConfig?.providerName || "unknown"} ({providerData.providerConfig?.maskedApiKey || "—"})
                     </span>
                   </div>
                   <div className="flex justify-between py-1 border-b border-slate-100">
-                    <span className="text-slate-500">/beneficiaries</span>
-                    {providerData.capabilities.beneficiaryEndpointConfigured ? (
-                      <span className="font-bold text-emerald-700">Active (POST /beneficiaries)</span>
+                    <span className="text-slate-500">GET /balance & /products</span>
+                    {providerData.capabilities.balanceEndpointConfigured ? (
+                      <span className="font-bold text-emerald-700">Active (Bearer Auth)</span>
                     ) : (
                       <span className="font-bold text-amber-700">Not supported</span>
                     )}
                   </div>
                   <div className="flex justify-between py-1 border-b border-slate-100">
-                    <span className="text-slate-500">/refund (provider)</span>
-                    {providerData.capabilities.providerRefundConfigured ? (
-                      <span className="font-bold text-emerald-700">Active (POST /refund)</span>
+                    <span className="text-slate-500">GET /orders/&#123;reference&#125;</span>
+                    {providerData.capabilities.statusPollingConfigured ? (
+                      <span className="font-bold text-emerald-700">Auto-polling Active</span>
                     ) : (
                       <span className="font-bold text-amber-700">Not supported</span>
                     )}
                   </div>
-                  <div className="pt-1 space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-500 font-semibold">DataHubGH Webhook URL</span>
-                      {providerData.webhookConfig?.configured ? (
-                        <span className="font-bold text-emerald-700">Secret Set</span>
-                      ) : (
-                        <span className="font-bold text-red-600">DATAHUB_WEBHOOK_SECRET Missing</span>
-                      )}
-                    </div>
-                    {providerData.webhookConfig?.webhookUrl && (
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <code className="flex-1 min-w-0 truncate px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 font-mono text-[11px] text-slate-700">
-                            {providerData.webhookConfig.webhookUrl}
-                          </code>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (providerData.webhookConfig?.webhookUrl) {
-                                navigator.clipboard?.writeText(providerData.webhookConfig.webhookUrl);
-                                setActionFeedback("Webhook URL copied. Paste it in DataHubGH -> API Keys -> Add Webhook URL.");
-                              }
-                            }}
-                            className="min-h-[36px] px-3 py-1 bg-slate-900 text-white rounded-lg font-bold text-[11px] shrink-0"
-                          >
-                            Copy
-                          </button>
-                        </div>
-                        {!providerData.webhookConfig.configured && (
-                          <p className="text-[11px] text-amber-700">
-                            After saving DATAHUB_WEBHOOK_SECRET in Vercel, trigger a Vercel Redeploy so the server picks up the env var.
-                          </p>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                  <p className="text-[11px] text-slate-500 pt-1">
+                    DataflowGH polls status via <code className="font-mono">GET /orders/&#123;ref&#125;</code> and automatically refunds failed orders to your DataflowGH wallet.
+                  </p>
                 </div>
               </div>
 
@@ -1517,41 +1513,53 @@ export default function AdminDashboardPage() {
                 </div>
               </div>
 
-              {/* MTN Beneficiary Approval */}
+              {/* DataflowGH Catalog & Wholesale Cost Sync */}
               <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-sm space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
                     <h2 className="text-sm font-black text-slate-900 uppercase tracking-wider">
-                      MTN Beneficiary Approval
+                      DataflowGH Catalog & Wholesale Sync
                     </h2>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Submit up to 30 Ghana MTN numbers (comma or newline separated) to DataHubGH for approval.
+                      Sync product codes and wholesale prices from DataflowGH <code className="font-mono">GET /products</code> (deactivates unsupported bundles; new sizes import inactive until you set selling prices).
                     </p>
                   </div>
-                  <span className="text-[11px] font-bold text-slate-400 shrink-0">
-                    Limit: 20 req/min • Max 30 numbers
-                  </span>
-                </div>
-                <textarea
-                  value={beneficiaryInput}
-                  onChange={(e) => setBeneficiaryInput(e.target.value)}
-                  rows={3}
-                  placeholder="0241234567, 0551234569&#10;0501234567"
-                  className="w-full px-4 py-3 text-base sm:text-sm rounded-2xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-blue-500 font-mono"
-                />
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <span className="text-[11px] text-slate-400">
-                    Unverified MTN numbers during checkout are also auto-submitted here.
-                  </span>
                   <button
                     type="button"
-                    onClick={() => handleSubmitBeneficiaries()}
-                    disabled={submittingBeneficiaries || !providerData.capabilities.beneficiaryEndpointConfigured}
-                    className="min-h-[44px] px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold rounded-xl transition-colors disabled:opacity-50"
+                    onClick={handleSyncProducts}
+                    disabled={syncingProducts || !providerData.capabilities.productsSyncConfigured}
+                    className="min-h-[44px] px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold rounded-xl transition-colors disabled:opacity-50 shrink-0"
                   >
-                    {submittingBeneficiaries ? "Submitting..." : "Submit Beneficiaries"}
+                    {syncingProducts ? "Syncing Catalog..." : "Sync Products & Costs"}
                   </button>
                 </div>
+
+                {providerData.providerProducts && providerData.providerProducts.length > 0 && (
+                  <div className="max-h-52 overflow-y-auto rounded-2xl border border-slate-200">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase text-[11px] sticky top-0">
+                        <tr>
+                          <th className="px-3 py-2">Code</th>
+                          <th className="px-3 py-2">Network</th>
+                          <th className="px-3 py-2">Bundle</th>
+                          <th className="px-3 py-2 text-right">Wholesale Cost</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {providerData.providerProducts.map((p) => (
+                          <tr key={p.code}>
+                            <td className="px-3 py-1.5 font-mono font-bold text-slate-800">{p.code}</td>
+                            <td className="px-3 py-1.5 text-slate-600">{p.network || p.networkKey || "—"}</td>
+                            <td className="px-3 py-1.5 text-slate-700">{p.name}</td>
+                            <td className="px-3 py-1.5 text-right font-bold text-slate-900">
+                              GH₵ {p.price.toFixed(2)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
 
               {/* Rate-Limit Usage */}
@@ -1664,16 +1672,28 @@ export default function AdminDashboardPage() {
                               </button>
                             </>
                           )}
-                          {(o.networkCode === "YELLO" || o.networkCode === "mtn_xpress") && (
+                          {o.status === "DELIVERING" && o.providerReference && (
                             <button
                               type="button"
-                              onClick={() => handleSubmitBeneficiaries([o.recipientPhone])}
-                              disabled={submittingBeneficiaries}
+                              onClick={() => runOrderAction(o.reference, "check_status")}
+                              disabled={actionBusyId === `${o.reference}:check_status`}
                               className="min-h-[44px] px-3.5 py-2 bg-blue-600 text-white rounded-xl font-bold disabled:opacity-50"
                             >
-                              Submit Beneficiary
+                              Check Status
                             </button>
                           )}
+                          {Boolean(o.paidAt) &&
+                            (o.status === "QUEUED" ||
+                              (o.status === "FAILED" && (!o.providerReference || o.providerStatus === "FAILED"))) && (
+                              <button
+                                type="button"
+                                onClick={() => runOrderAction(o.reference, "retry_fulfillment")}
+                                disabled={actionBusyId === `${o.reference}:retry_fulfillment`}
+                                className="min-h-[44px] px-3.5 py-2 bg-amber-600 text-white rounded-xl font-bold disabled:opacity-50"
+                              >
+                                Retry Delivery
+                              </button>
+                            )}
                           {hasOpenSupport && (
                             <button
                               type="button"
@@ -1890,6 +1910,32 @@ export default function AdminDashboardPage() {
                   Internal Error: {selectedOrderLogs.failureReason}
                 </div>
               )}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {selectedOrderLogs.status === "DELIVERING" && selectedOrderLogs.providerReference && (
+                <button
+                  type="button"
+                  onClick={() => runOrderAction(selectedOrderLogs.reference, "check_status")}
+                  disabled={actionBusyId === `${selectedOrderLogs.reference}:check_status`}
+                  className="min-h-[44px] flex-1 px-3 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold disabled:opacity-50"
+                >
+                  Check Provider Status
+                </button>
+              )}
+              {Boolean(selectedOrderLogs.paidAt) &&
+                (selectedOrderLogs.status === "QUEUED" ||
+                  (selectedOrderLogs.status === "FAILED" &&
+                    (!selectedOrderLogs.providerReference || selectedOrderLogs.providerStatus === "FAILED"))) && (
+                  <button
+                    type="button"
+                    onClick={() => runOrderAction(selectedOrderLogs.reference, "retry_fulfillment")}
+                    disabled={actionBusyId === `${selectedOrderLogs.reference}:retry_fulfillment`}
+                    className="min-h-[44px] flex-1 px-3 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold disabled:opacity-50"
+                  >
+                    Retry Delivery
+                  </button>
+                )}
             </div>
 
             {isEligibleForAdminRefund(selectedOrderLogs, nowMs) && (

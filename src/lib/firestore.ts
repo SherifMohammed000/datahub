@@ -6,8 +6,8 @@ import {
   type NetworkRecord,
   type BundleRecord,
 } from "./catalog";
-import { cleanPhone } from "./phone";
 import { parseTimestamp } from "./format";
+import type { ProviderProductItem } from "./providers/types";
 
 export type OrderStatus =
   | "PENDING_PAYMENT"
@@ -77,6 +77,9 @@ export interface OrderRecord {
   providerStatus: string | null;
   providerOrderNumber: string | null;
   providerReference: string | null;
+  providerProductCode?: string | null;
+  providerIdempotencyKey?: string | null;
+  lastStatusCheckAt?: string | null;
   paymentGateway: string;
   gatewayReference: string | null;
   paidAt: string | null;
@@ -208,18 +211,27 @@ export async function ensureCatalogSeeded(): Promise<void> {
 
   const db = getFirestoreDb();
   const snap = await db.collection("networks").get();
-  const existingIds = new Set(snap.docs.map((d) => d.id));
+  const netMap = new Map(snap.docs.map((d) => [d.id, d.data() as NetworkRecord]));
   const legacyIds = ["mtn", "telecel", "at"];
+  const yelloExisting = netMap.get("YELLO");
+  const xpressExisting = netMap.get("mtn_xpress");
+  const bigtimeExisting = netMap.get("AT_BIGTIME");
+  const needsProviderNetworkSync =
+    yelloExisting?.requiresVerify === true ||
+    xpressExisting?.isActive === true ||
+    bigtimeExisting?.isActive === true;
+
   const needsSync =
-    DEFAULT_NETWORKS.some((n) => !existingIds.has(n.networkKey)) ||
-    legacyIds.some((id) => existingIds.has(id));
+    DEFAULT_NETWORKS.some((n) => !netMap.has(n.networkKey)) ||
+    legacyIds.some((id) => netMap.has(id)) ||
+    needsProviderNetworkSync;
 
   if (needsSync) {
     const batch = db.batch();
     const now = new Date().toISOString();
 
     for (const id of legacyIds) {
-      if (existingIds.has(id)) {
+      if (netMap.has(id)) {
         batch.delete(db.collection("networks").doc(id));
       }
     }
@@ -459,6 +471,109 @@ export async function deleteBundleRecord(id: string): Promise<boolean> {
   return true;
 }
 
+export async function syncCatalogWithDataflowProducts(
+  products: ProviderProductItem[]
+): Promise<{ updated: number; created: number; deactivated: number }> {
+  await ensureCatalogSeeded();
+  const db = getFirestoreDb();
+  const existing = await getAllBundlesAdmin();
+  const now = new Date().toISOString();
+
+  const productByKeyCap = new Map<string, ProviderProductItem>();
+  const productByCode = new Map<string, ProviderProductItem>();
+
+  for (const p of products) {
+    productByCode.set(p.code.toUpperCase(), p);
+    if (p.networkKey && p.capacityGb) {
+      productByKeyCap.set(`${p.networkKey}::${p.capacityGb}`, p);
+    }
+  }
+
+  const matchedProductCodes = new Set<string>();
+  const batch = db.batch();
+  let updated = 0;
+  let deactivated = 0;
+  let created = 0;
+
+  for (const b of existing) {
+    const capNum = Number(String(b.capacity).replace(/[^0-9.]/g, ""));
+    const cleanCap = Number.isFinite(capNum)
+      ? Number.isInteger(capNum)
+        ? String(capNum)
+        : String(Number(capNum.toFixed(2)))
+      : b.capacity;
+    const matched =
+      productByCode.get(b.code.toUpperCase()) ??
+      productByKeyCap.get(`${b.networkKey}::${cleanCap}`);
+
+    const docRef = db.collection("bundles").doc(b.id);
+    if (matched) {
+      matchedProductCodes.add(matched.code.toUpperCase());
+      const nextSelling = b.sellingPrice > 0 ? b.sellingPrice : matched.price;
+      batch.set(
+        docRef,
+        {
+          code: matched.code,
+          costPrice: matched.price,
+          sellingPrice: nextSelling,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+      updated++;
+    } else if (b.active) {
+      batch.set(
+        docRef,
+        {
+          active: false,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+      deactivated++;
+    }
+  }
+
+  for (const p of products) {
+    if (matchedProductCodes.has(p.code.toUpperCase())) continue;
+    if (!p.networkKey || !p.capacityGb) continue;
+
+    const net = await getNetworkByKey(p.networkKey);
+    if (!net) continue;
+
+    const capNum = Number(p.capacityGb);
+    const dataAmountMb = Number.isFinite(capNum) && capNum > 0 ? Math.round(capNum * 1024) : 1024;
+    const id = p.code;
+    const defaultSelling = Number((p.price + Math.max(0.5, Number((p.price * 0.08).toFixed(2)))).toFixed(2));
+
+    const record: BundleRecord = {
+      id,
+      network: net.name,
+      networkKey: net.networkKey,
+      code: p.code,
+      name: `${p.capacityGb} GB ${net.name}`,
+      capacity: p.capacityGb,
+      dataAmountMb,
+      validity: "Non-Expiry",
+      costPrice: p.price,
+      sellingPrice: defaultSelling,
+      active: false,
+      isPopular: false,
+      displayOrder: Math.round((Number.isFinite(capNum) ? capNum : 1) * 10),
+      createdAt: now,
+      updatedAt: now,
+    };
+    batch.set(db.collection("bundles").doc(id), record, { merge: true });
+    created++;
+  }
+
+  if (updated + created + deactivated > 0) {
+    await batch.commit();
+  }
+
+  return { updated, created, deactivated };
+}
+
 // ── Users ─────────────────────────────────────────────────
 
 export async function findUserByEmail(email: string): Promise<UserRecord | null> {
@@ -681,118 +796,6 @@ export async function getOrderByReference(reference: string): Promise<OrderRecor
   return normalizeOrderRecord(doc.data() as OrderRecord);
 }
 
-function extractOrderNumFromRef(ref: string | null | undefined): string | null {
-  if (!ref) return null;
-  const m = String(ref).trim().match(/(?:^|_)(?:ORDER|GN)_(\d+)(?:_|$)/i);
-  return m ? m[1] : null;
-}
-
-function normalizeCapacityToken(raw: string | null | undefined): string {
-  return String(raw ?? "")
-    .trim()
-    .toUpperCase()
-    .replace(/\s+/g, "")
-    .replace(/GB$/, "");
-}
-
-/**
- * Look up an order for a DataHubGH webhook primarily by data.orderNumber,
- * falling back to data.reference, embedded ORDER_<num>_* patterns, or recent active recipient+bundle match.
- */
-export async function findOrderByWebhookIdentifier(
-  orderNumber: string | number | null | undefined,
-  providerRef: string | null | undefined,
-  phoneNumber?: string | null,
-  bundleSize?: string | null
-): Promise<OrderRecord | null> {
-  const db = getFirestoreDb();
-  const cleanOrderNum =
-    orderNumber !== null && orderNumber !== undefined && String(orderNumber).trim() !== ""
-      ? String(orderNumber).trim()
-      : extractOrderNumFromRef(providerRef);
-
-  if (cleanOrderNum) {
-    const snap = await db
-      .collection("orders")
-      .where("providerOrderNumber", "==", cleanOrderNum)
-      .limit(1)
-      .get();
-    if (!snap.empty) {
-      return snap.docs[0].data() as OrderRecord;
-    }
-
-    const numericOrderNum = Number(cleanOrderNum);
-    if (Number.isFinite(numericOrderNum)) {
-      const numSnap = await db
-        .collection("orders")
-        .where("providerOrderNumber", "==", numericOrderNum)
-        .limit(1)
-        .get();
-      if (!numSnap.empty) {
-        return numSnap.docs[0].data() as OrderRecord;
-      }
-    }
-  }
-
-  const cleanRef = providerRef ? String(providerRef).trim() : "";
-  if (cleanRef) {
-    const snapRef = await db
-      .collection("orders")
-      .where("providerReference", "==", cleanRef)
-      .limit(1)
-      .get();
-    if (!snapRef.empty) {
-      return snapRef.docs[0].data() as OrderRecord;
-    }
-
-    const direct = await db.collection("orders").doc(cleanRef).get();
-    if (direct.exists) {
-      return direct.data() as OrderRecord;
-    }
-  }
-
-  // Fallback across recent orders for ref swaps (e.g. ORDER_<num>_* -> GN_<num>_* or manual_*)
-  const recentSnap = await db
-    .collection("orders")
-    .orderBy("createdAt", "desc")
-    .limit(100)
-    .get();
-  const recent = recentSnap.docs.map((d) => d.data() as OrderRecord);
-
-  if (cleanOrderNum) {
-    const byEmbeddedRef = recent.find(
-      (o) =>
-        o.providerOrderNumber === cleanOrderNum ||
-        extractOrderNumFromRef(o.providerReference) === cleanOrderNum ||
-        (o.providerReference ?? "").includes(`_${cleanOrderNum}_`)
-    );
-    if (byEmbeddedRef) return byEmbeddedRef;
-  }
-
-  const cleanRecipient = phoneNumber ? cleanPhone(phoneNumber) : "";
-  if (cleanRecipient.length === 10 && cleanRecipient.startsWith("0")) {
-    const capToken = normalizeCapacityToken(bundleSize);
-    const activeCandidates = recent.filter(
-      (o) =>
-        cleanPhone(o.recipientPhone) === cleanRecipient &&
-        ["DELIVERING", "PAID", "QUEUED", "FAILED"].includes(o.status)
-    );
-    if (capToken) {
-      const exactCap = activeCandidates.find(
-        (o) =>
-          normalizeCapacityToken(o.capacity) === capToken ||
-          normalizeCapacityToken(o.bundleName).includes(capToken)
-      );
-      if (exactCap) return exactCap;
-    }
-    if (activeCandidates.length > 0) {
-      return activeCandidates[0];
-    }
-  }
-
-  return null;
-}
-
 /**
  * Atomic idempotency claim for delivery so retries / duplicate payment webhooks never deliver twice.
  */
@@ -966,6 +969,16 @@ export async function getAdminOrders(statusFilter?: string | null): Promise<Orde
   return all;
 }
 
+export async function getDeliveringOrders(limit = 25): Promise<OrderRecord[]> {
+  const db = getFirestoreDb();
+  const snap = await db.collection("orders").where("status", "==", "DELIVERING").get();
+
+  return snap.docs
+    .map((doc) => normalizeOrderRecord(doc.data() as OrderRecord))
+    .sort((a, b) => (a.createdAt > b.createdAt ? 1 : -1))
+    .slice(0, limit);
+}
+
 export async function getQueuedOrders(limit = 25): Promise<OrderRecord[]> {
   const db = getFirestoreDb();
   const snap = await db.collection("orders").where("status", "==", "QUEUED").get();
@@ -1013,7 +1026,7 @@ export async function flagStuckOrders(thresholdMinutes = 30): Promise<number> {
 
 export async function getProviderState(): Promise<ProviderStateRecord> {
   const db = getFirestoreDb();
-  const doc = await db.collection("provider_state").doc("datahubgh").get();
+  const doc = await db.collection("provider_state").doc("dataflowgh").get();
   if (!doc.exists) {
     return {
       walletBalanceGhs: null,
@@ -1028,7 +1041,7 @@ export async function getProviderState(): Promise<ProviderStateRecord> {
 
 export async function updateProviderState(updates: Partial<ProviderStateRecord>): Promise<void> {
   const db = getFirestoreDb();
-  await db.collection("provider_state").doc("datahubgh").set(updates, { merge: true });
+  await db.collection("provider_state").doc("dataflowgh").set(updates, { merge: true });
 }
 
 export async function recordProviderCallLog(

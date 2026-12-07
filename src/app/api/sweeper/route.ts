@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "crypto";
-import { flagStuckOrders, getQueuedOrders } from "@/lib/firestore";
-import { fulfillOrder } from "@/lib/order-service";
+import { flagStuckOrders, getDeliveringOrders, getQueuedOrders } from "@/lib/firestore";
+import { fulfillOrder, syncOrderStatusFromProvider } from "@/lib/order-service";
 
 export const dynamic = "force-dynamic";
 
@@ -40,11 +40,23 @@ async function runSweep(req: NextRequest) {
   }
 
   try {
-    // 1. Flag orders stuck in PENDING/PROCESSING (> 30 min) without retrying them
+    // 1. Poll in-progress DELIVERING orders on DataflowGH (nudges processing orders + syncs final state)
+    const deliveringOrders = await getDeliveringOrders(20);
+    let polledCompleted = 0;
+    let polledFailed = 0;
+
+    for (const order of deliveringOrders) {
+      if (!order.providerReference) continue;
+      const syncRes = await syncOrderStatusFromProvider(order.reference);
+      if (syncRes.status === "DELIVERED") polledCompleted++;
+      else if (syncRes.status === "FAILED") polledFailed++;
+    }
+
+    // 2. Flag orders stuck in DELIVERING (> 30 min)
     const flaggedStuck = await flagStuckOrders(30);
 
-    // 2. Dispatch queued orders up to 25 per minute
-    const queued = await getQueuedOrders(MAX_PER_SWEEP);
+    // 3. Dispatch queued orders up to 20 per minute (matches DataflowGH 20/min POST /orders limit)
+    const queued = await getQueuedOrders(20);
     let delivered = 0;
     let delivering = 0;
     let requeued = 0;
@@ -67,6 +79,9 @@ async function runSweep(req: NextRequest) {
 
     return NextResponse.json({
       ok: true,
+      polled: deliveringOrders.length,
+      polledCompleted,
+      polledFailed,
       flaggedStuck,
       queuedFound: queued.length,
       delivered,
