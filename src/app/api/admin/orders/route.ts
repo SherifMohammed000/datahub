@@ -1,11 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAdmin } from "@/lib/admin-auth";
-import { getAdminOrders, flagStuckOrders } from "@/lib/firestore";
+import { getAdminOrders, getOrderByReference, flagStuckOrders } from "@/lib/firestore";
+import { parseTimestamp } from "@/lib/format";
 import {
+  markCustomerManuallyRefunded,
   reconcilePreviousOrders,
+  refundCustomerViaGateway,
   resendOrderSmsByAdmin,
   resolveOrderSupportReport,
 } from "@/lib/order-service";
+
+const ADMIN_REFUND_WAIT_MS = 30 * 60_000;
 
 export const dynamic = "force-dynamic";
 
@@ -72,6 +77,8 @@ export async function GET(req: NextRequest) {
 /**
  * POST /api/admin/orders
  * Supported actions:
+ * - "refund_customer": Refund paid undelivered order (> 30m) via payment gateway
+ * - "mark_customer_refunded": Record manual MoMo refund for paid undelivered order (> 30m)
  * - "resolve_support": Mark customer's non-delivery support report as resolved
  * - "resend_purchase_sms" / "resend_delivery_sms": Send or resend customer SMS via mNotify
  */
@@ -88,6 +95,54 @@ export async function POST(req: NextRequest) {
     }
 
     const ref = String(orderId);
+
+    if (action === "refund_customer" || action === "mark_customer_refunded") {
+      const order = await getOrderByReference(ref);
+      if (!order) {
+        return NextResponse.json({ success: false, message: "Order not found" }, { status: 404 });
+      }
+      if (!order.paidAt) {
+        return NextResponse.json(
+          { success: false, message: "Order has no confirmed payment to refund." },
+          { status: 400 }
+        );
+      }
+      if (order.status === "DELIVERED") {
+        return NextResponse.json(
+          { success: false, message: "Delivered orders cannot be refunded." },
+          { status: 400 }
+        );
+      }
+      const paidMs =
+        parseTimestamp(order.paidAt)?.getTime() ??
+        parseTimestamp(order.createdAt)?.getTime() ??
+        0;
+      if (!paidMs || Date.now() - paidMs < ADMIN_REFUND_WAIT_MS) {
+        return NextResponse.json(
+          {
+            success: false,
+            message: "Refund is only enabled after an order remains undelivered for 30+ minutes.",
+          },
+          { status: 400 }
+        );
+      }
+
+      const res =
+        action === "refund_customer"
+          ? await refundCustomerViaGateway(
+              ref,
+              reason ? String(reason) : "Not delivered after 30 minutes"
+            )
+          : await markCustomerManuallyRefunded(
+              ref,
+              reason ? String(reason) : "Manual customer refund after 30+ minutes"
+            );
+
+      return NextResponse.json(
+        { success: res.ok, status: res.status, message: res.message },
+        { status: res.ok ? 200 : 400 }
+      );
+    }
 
     if (action === "resolve_support") {
       const res = await resolveOrderSupportReport(

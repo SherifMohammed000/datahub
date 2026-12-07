@@ -319,6 +319,9 @@ export async function refundCustomerViaGateway(
     {
       customerRefundStatus: nextRefundStatus,
       customerRefundReference: res.refundReference ?? order.customerRefundReference,
+      ...(res.success && order.status !== "DELIVERED" && order.status !== "FAILED"
+        ? { status: "CANCELLED", isStuck: false, needsAdminAttention: false }
+        : {}),
       customerMessage: res.success
         ? "Your payment is being refunded to your wallet."
         : order.customerMessage,
@@ -359,7 +362,11 @@ export async function markCustomerManuallyRefunded(
     {
       customerRefundStatus: "REFUNDED",
       customerRefundReference: order.customerRefundReference ?? `MANUAL-${order.reference}`,
+      ...(order.status !== "DELIVERED" && order.status !== "FAILED"
+        ? { status: "CANCELLED", isStuck: false }
+        : {}),
       needsAdminAttention: false,
+      supportResolvedAt: order.supportReported ? new Date().toISOString() : order.supportResolvedAt,
       customerMessage: "Your payment has been refunded.",
     },
     {
@@ -500,6 +507,7 @@ export async function reconcilePreviousOrders(ordersInput?: OrderRecord[]): Prom
   for (const o of orders) {
     try {
       if (o.status === "DELIVERED" || o.status === "CANCELLED") continue;
+      if (o.customerRefundStatus === "REFUNDED" || o.customerRefundStatus === "PENDING") continue;
 
       const createdMs = Date.parse(o.createdAt);
       const ageMs = Number.isFinite(createdMs) ? now - createdMs : 0;
