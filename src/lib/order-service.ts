@@ -527,7 +527,9 @@ export async function reconcilePreviousOrders(ordersInput?: OrderRecord[]): Prom
       const staleWithoutPlacement =
         Number.isFinite(dispatchAgeMs) && now - dispatchAgeMs > 2 * 60_000;
 
-      if (o.status === "DELIVERING" && staleWithoutPlacement) {
+      if (o.status === "QUEUED" && !o.deliveryDispatched && Number.isFinite(dispatchAgeMs) && now - dispatchAgeMs > 45_000) {
+        await fulfillOrder(o.reference, true).catch(() => {});
+      } else if (o.status === "DELIVERING" && staleWithoutPlacement) {
         await updateOrderRecord(
           o.reference,
           {

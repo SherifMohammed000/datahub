@@ -176,6 +176,8 @@ export default function AdminDashboardPage() {
   const [sendingTestSms, setSendingTestSms] = useState(false);
   const [senderIdInput, setSenderIdInput] = useState("");
   const [savingSenderId, setSavingSenderId] = useState(false);
+  const [balanceInput, setBalanceInput] = useState("");
+  const [savingBalance, setSavingBalance] = useState(false);
 
   const fetchOrders = useCallback(async () => {
     setLoadingOrders(true);
@@ -317,6 +319,33 @@ export default function AdminDashboardPage() {
       ]);
     } finally {
       setActionBusyId(null);
+    }
+  };
+
+  const handleUpdateBalance = async () => {
+    const val = Number(balanceInput);
+    if (!Number.isFinite(val) || val < 0) {
+      setActionFeedback("Enter your current DataHubGH wallet balance in GHS.");
+      return;
+    }
+    setSavingBalance(true);
+    setActionFeedback("");
+    try {
+      const res = await fetch("/api/admin/provider", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "update_balance", balanceGhs: val }),
+      });
+      const data = await res.json();
+      setActionFeedback(data.message || data.error || "Balance synced.");
+      if (res.ok) {
+        setBalanceInput("");
+        await fetchProviderTools();
+      }
+    } catch {
+      setActionFeedback("Failed to update balance snapshot.");
+    } finally {
+      setSavingBalance(false);
     }
   };
 
@@ -1235,7 +1264,7 @@ export default function AdminDashboardPage() {
                 >
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                      DataHubGH Wallet Balance
+                      Last Known DataHubGH Balance
                     </span>
                     {providerData.providerState.isLowBalance && (
                       <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-red-600 text-white">
@@ -1249,11 +1278,31 @@ export default function AdminDashboardPage() {
                       : "Not synced yet"}
                   </div>
                   <p className="text-[11px] text-slate-500">
-                    Alert threshold: GH₵ {providerData.providerState.lowBalanceThresholdGhs.toFixed(2)} •{" "}
+                    Snapshot from last API /data-purchase or /refund •{" "}
                     {providerData.providerState.lastBalanceUpdateAt
                       ? `Updated ${formatGhanaDateTime(providerData.providerState.lastBalanceUpdateAt)}`
-                      : "Captured from /data-purchase responses"}
+                      : "Waiting for next purchase"}
+                    . Top-ups or orders made directly on app.datahubgh.com only sync after your next store order (DataHubGH API has no live balance check endpoint).
                   </p>
+                  <div className="flex items-center gap-2 pt-1">
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={balanceInput}
+                      onChange={(e) => setBalanceInput(e.target.value)}
+                      placeholder="Sync balance from DataHubGH (GHS)"
+                      className="flex-1 min-w-0 px-3 py-2 text-base sm:text-xs rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:outline-none focus:border-blue-500 font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleUpdateBalance}
+                      disabled={savingBalance}
+                      className="min-h-[44px] px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl disabled:opacity-50 shrink-0"
+                    >
+                      {savingBalance ? "Saving..." : "Sync"}
+                    </button>
+                  </div>
                 </div>
 
                 {/* Unconfirmed Endpoints & Auth Alerts */}

@@ -173,6 +173,12 @@ function mbToCapacityGb(amountMb: number): string {
   return Number.isInteger(gb) ? String(gb) : String(Number(gb.toFixed(2)));
 }
 
+function toFiniteNumberOrNull(val: unknown): number | null {
+  if (val === null || val === undefined || val === "") return null;
+  const n = typeof val === "number" ? val : Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
 function normalizeCapacityForProvider(
   capacityOverride: string | undefined,
   amountMb: number
@@ -624,8 +630,7 @@ export const datahubGhProvider: DataProvider = {
       const durationMs = Date.now() - started;
 
       // Only store balance.current if returned (do not assume previous/deducted)
-      const currentBalance =
-        typeof data.balance?.current === "number" ? data.balance.current : null;
+      const currentBalance = toFiniteNumberOrNull(data.balance?.current);
 
       if (currentBalance !== null) {
         await updateProviderState({
@@ -821,8 +826,7 @@ export const datahubGhProvider: DataProvider = {
       const durationMs = Date.now() - started;
 
       if (res.ok && data.success) {
-        const newBalance =
-          typeof data.data?.newBalance === "number" ? data.data.newBalance : null;
+        const newBalance = toFiniteNumberOrNull(data.data?.newBalance);
         if (newBalance !== null) {
           await updateProviderState({
             walletBalanceGhs: newBalance,
