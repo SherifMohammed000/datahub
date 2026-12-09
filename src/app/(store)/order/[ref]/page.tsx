@@ -4,6 +4,8 @@ import { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { formatGhanaDateTime } from "@/lib/format";
+import { buildWhatsAppSupportUrl, normalizeSupportPhone } from "@/lib/support";
+import { WhatsAppIcon } from "@/components/WhatsAppSupportWidget";
 
 interface OrderData {
   reference: string;
@@ -39,7 +41,7 @@ export default function OrderStatusPage() {
   const [submittingSupport, setSubmittingSupport] = useState(false);
   const [supportFeedback, setSupportFeedback] = useState("");
 
-  const supportPhone = (process.env.NEXT_PUBLIC_BRAND_SUPPORT_PHONE ?? "").trim();
+  const supportContact = normalizeSupportPhone();
 
   useEffect(() => {
     fetch("/api/user/me")
@@ -325,6 +327,21 @@ export default function OrderStatusPage() {
 
               {!showSupportForm ? (
                 <div className="flex flex-wrap gap-2">
+                  <a
+                    href={buildWhatsAppSupportUrl({
+                      orderRef: order.reference,
+                      networkName: order.network.name,
+                      bundleName: order.bundle.name,
+                      recipientPhone: order.recipientPhone,
+                      status: order.status,
+                    })}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[44px] flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-extrabold transition-colors"
+                  >
+                    <WhatsAppIcon className="w-4 h-4 shrink-0" />
+                    <span>WhatsApp Support</span>
+                  </a>
                   <button
                     type="button"
                     onClick={() => setShowSupportForm(true)}
@@ -334,14 +351,12 @@ export default function OrderStatusPage() {
                       ? "Update Support Report"
                       : "Report Bundle Not Received"}
                   </button>
-                  {supportPhone && (
-                    <a
-                      href={`tel:${supportPhone}`}
-                      className="min-h-[44px] inline-flex items-center justify-center px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold"
-                    >
-                      Call Support
-                    </a>
-                  )}
+                  <a
+                    href={supportContact.telHref}
+                    className="min-h-[44px] w-full sm:w-auto inline-flex items-center justify-center px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold"
+                  >
+                    Call {supportContact.display}
+                  </a>
                 </div>
               ) : (
                 <form onSubmit={handleSubmitSupport} className="space-y-2.5">
@@ -370,6 +385,40 @@ export default function OrderStatusPage() {
                   </div>
                 </form>
               )}
+            </div>
+          )}
+
+          {(!Boolean(order.paidAt) || isDelivered) && (
+            <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div>
+                <span className="font-extrabold text-slate-800 block">Need help with this order?</span>
+                <span className="text-[11px] text-slate-500">
+                  Contact us directly on WhatsApp or phone: <strong className="font-mono text-slate-700">{supportContact.display}</strong>
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <a
+                  href={buildWhatsAppSupportUrl({
+                    orderRef: order.reference,
+                    networkName: order.network.name,
+                    bundleName: order.bundle.name,
+                    recipientPhone: order.recipientPhone,
+                    status: order.status,
+                  })}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold transition-colors"
+                >
+                  <WhatsAppIcon className="w-3.5 h-3.5" />
+                  <span>WhatsApp</span>
+                </a>
+                <a
+                  href={supportContact.telHref}
+                  className="min-h-[40px] inline-flex items-center px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl font-bold transition-colors"
+                >
+                  Call {supportContact.display}
+                </a>
+              </div>
             </div>
           )}
 

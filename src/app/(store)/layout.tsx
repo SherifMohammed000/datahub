@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { getUserSession } from "@/lib/user-auth";
+import WhatsAppSupportWidget, { WhatsAppIcon } from "@/components/WhatsAppSupportWidget";
+import { buildWhatsAppSupportUrl, normalizeSupportPhone } from "@/lib/support";
 
 export default async function StoreLayout({
   children,
@@ -8,6 +10,8 @@ export default async function StoreLayout({
 }) {
   const brandName = process.env.NEXT_PUBLIC_BRAND_NAME ?? "MashaHub";
   const session = await getUserSession();
+  const support = normalizeSupportPhone();
+  const footerWaHref = buildWhatsAppSupportUrl();
 
   return (
     <div className="min-h-full flex flex-col bg-slate-50">
@@ -80,11 +84,29 @@ export default async function StoreLayout({
       {/* Customer Storefront Footer */}
       <footer className="bg-white border-t border-slate-200 py-8 mt-auto">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-4">
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
+          <div className="flex flex-col md:flex-row items-center justify-between gap-4 text-xs text-slate-500">
             <div className="flex items-center gap-2 font-medium">
               <span>© {new Date().getFullYear()} {brandName} Ghana.</span>
               <span>•</span>
               <span>Direct Telco Topups</span>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              <span className="text-slate-500 font-semibold">Support:</span>
+              <a
+                href={footerWaHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold transition-colors"
+              >
+                <WhatsAppIcon className="w-3.5 h-3.5" />
+                <span>WhatsApp ({support.display})</span>
+              </a>
+              <a
+                href={support.telHref}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 font-bold transition-colors"
+              >
+                <span>Call {support.display}</span>
+              </a>
             </div>
             <div className="flex items-center gap-4 font-semibold text-slate-600">
               <span className="flex items-center gap-1">🟡 MTN MoMo</span>
@@ -99,6 +121,8 @@ export default async function StoreLayout({
           )}
         </div>
       </footer>
+
+      <WhatsAppSupportWidget />
     </div>
   );
 }

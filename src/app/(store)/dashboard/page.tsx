@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import ChangePasswordModal from "@/components/ChangePasswordModal";
 import { formatGhanaDateTime } from "@/lib/format";
+import { buildWhatsAppSupportUrl, normalizeSupportPhone } from "@/lib/support";
+import { WhatsAppIcon } from "@/components/WhatsAppSupportWidget";
 
 interface UserProfile {
   id: string;
@@ -49,6 +51,7 @@ export default function UserDashboardPage() {
   const [supportNote, setSupportNote] = useState("");
   const [submittingSupport, setSubmittingSupport] = useState(false);
   const [supportFeedback, setSupportFeedback] = useState("");
+  const supportContact = normalizeSupportPhone();
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -179,6 +182,21 @@ export default function UserDashboardPage() {
           >
             + Buy New Data Bundle
           </Link>
+          <a
+            href={buildWhatsAppSupportUrl()}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="min-h-[44px] inline-flex items-center gap-1.5 text-xs font-bold px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white transition-colors"
+          >
+            <WhatsAppIcon className="w-3.5 h-3.5" />
+            <span>WhatsApp Support</span>
+          </a>
+          <a
+            href={supportContact.telHref}
+            className="min-h-[44px] inline-flex items-center text-xs font-bold px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 transition-colors"
+          >
+            Call {supportContact.display}
+          </a>
           <button
             type="button"
             onClick={() => setIsChangePasswordOpen(true)}
@@ -510,6 +528,32 @@ export default function UserDashboardPage() {
                 </button>
               </div>
             </form>
+            <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-slate-500">Or reach support directly:</span>
+              <div className="flex flex-wrap gap-2">
+                <a
+                  href={buildWhatsAppSupportUrl({
+                    orderRef: supportOrder.reference,
+                    networkName: supportOrder.network,
+                    bundleName: supportOrder.bundle,
+                    recipientPhone: supportOrder.recipientPhone,
+                    status: supportOrder.status,
+                  })}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold transition-colors"
+                >
+                  <WhatsAppIcon className="w-3.5 h-3.5" />
+                  <span>WhatsApp</span>
+                </a>
+                <a
+                  href={supportContact.telHref}
+                  className="min-h-[38px] inline-flex items-center px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl font-bold transition-colors"
+                >
+                  Call {supportContact.display}
+                </a>
+              </div>
+            </div>
           </div>
         </div>
       )}
