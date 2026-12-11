@@ -286,6 +286,107 @@ export async function verifyAndSyncOrderPayment(orderRef: string): Promise<void>
 }
 
 /**
+ * Customer refund request for a paid order whose delivery failed.
+ * Sets status to REQUESTED so Admin must approve before refund is issued.
+ */
+export async function requestCustomerRefund(
+  orderRef: string,
+  reason?: string
+): Promise<{
+  ok: boolean;
+  status: number;
+  customerRefundStatus?: string;
+  customerRefundRequestedAt?: string;
+  message: string;
+}> {
+  const order = await getOrderByReference(orderRef);
+  if (!order) {
+    return { ok: false, status: 404, message: "Order not found." };
+  }
+
+  if (!order.paidAt || !order.gatewayReference) {
+    return {
+      ok: false,
+      status: 400,
+      message: "Refund is only available after your payment has been confirmed.",
+    };
+  }
+
+  if (order.status === "DELIVERED") {
+    return {
+      ok: false,
+      status: 400,
+      message: "Delivered orders cannot be refunded.",
+    };
+  }
+
+  if (order.status !== "FAILED") {
+    return {
+      ok: false,
+      status: 400,
+      message: "Refund can only be requested after delivery has failed.",
+    };
+  }
+
+  if (order.customerRefundStatus === "REFUNDED") {
+    return {
+      ok: false,
+      status: 400,
+      customerRefundStatus: "REFUNDED",
+      message: "This order has already been refunded.",
+    };
+  }
+
+  if (order.customerRefundStatus === "PENDING") {
+    return {
+      ok: false,
+      status: 400,
+      customerRefundStatus: "PENDING",
+      message: "Your refund has already been approved and is being processed.",
+    };
+  }
+
+  if (order.customerRefundStatus === "REQUESTED") {
+    return {
+      ok: true,
+      status: 200,
+      customerRefundStatus: "REQUESTED",
+      customerRefundRequestedAt: order.customerRefundRequestedAt ?? order.updatedAt,
+      message: "Your refund request is already submitted and awaiting admin approval.",
+    };
+  }
+
+  const now = new Date().toISOString();
+  const cleanReason =
+    (reason ?? "").trim().slice(0, 300) ||
+    "Customer requested refund after failed delivery.";
+
+  await updateOrderRecord(
+    order.reference,
+    {
+      customerRefundStatus: "REQUESTED",
+      customerRefundRequestedAt: now,
+      customerRefundReason: cleanReason,
+      needsAdminAttention: true,
+      flagReason: "Customer requested refund for failed delivery — awaiting admin approval.",
+      customerMessage: "Refund request submitted — awaiting admin approval.",
+    },
+    {
+      event: "CUSTOMER_REFUND_REQUESTED",
+      details: cleanReason,
+    }
+  );
+
+  return {
+    ok: true,
+    status: 200,
+    customerRefundStatus: "REQUESTED",
+    customerRefundRequestedAt: now,
+    message: "Refund request submitted. An admin will review and approve it shortly.",
+  };
+}
+
+/**
  * Refund customer payment via the payment gateway (independent of provider wallet refund).
  */
 export async function refundCustomerViaGateway(
@@ -317,11 +418,21 @@ export async function refundCustomerViaGateway(
     {
       customerRefundStatus: nextRefundStatus,
       customerRefundReference: res.refundReference ?? order.customerRefundReference,
-      ...(res.success && order.status !== "DELIVERED" && order.status !== "FAILED"
-        ? { status: "CANCELLED", isStuck: false, needsAdminAttention: false }
+      ...(res.success
+        ? {
+            ...(order.status !== "DELIVERED" && order.status !== "FAILED"
+              ? { status: "CANCELLED" as const }
+              : {}),
+            isStuck: false,
+            needsAdminAttention: false,
+            flagReason: null,
+            ...(order.supportReported ? { supportResolvedAt: new Date().toISOString() } : {}),
+          }
         : {}),
       customerMessage: res.success
-        ? "Your payment is being refunded to your wallet."
+        ? nextRefundStatus === "REFUNDED"
+          ? "Your refund has been completed."
+          : "Your refund has been approved and is being processed to your wallet."
         : order.customerMessage,
     },
     {
@@ -364,6 +475,7 @@ export async function markCustomerManuallyRefunded(
         ? { status: "CANCELLED", isStuck: false }
         : {}),
       needsAdminAttention: false,
+      flagReason: null,
       supportResolvedAt: order.supportReported ? new Date().toISOString() : order.supportResolvedAt,
       customerMessage: "Your payment has been refunded.",
     },
@@ -640,7 +752,13 @@ export async function reconcilePreviousOrders(ordersInput?: OrderRecord[]): Prom
   for (const o of orders) {
     try {
       if (o.status === "DELIVERED" || o.status === "CANCELLED") continue;
-      if (o.customerRefundStatus === "REFUNDED" || o.customerRefundStatus === "PENDING") continue;
+      if (
+        o.customerRefundStatus === "REFUNDED" ||
+        o.customerRefundStatus === "PENDING" ||
+        o.customerRefundStatus === "REQUESTED"
+      ) {
+        continue;
+      }
 
       const createdMs = Date.parse(o.createdAt);
       const ageMs = Number.isFinite(createdMs) ? now - createdMs : 0;

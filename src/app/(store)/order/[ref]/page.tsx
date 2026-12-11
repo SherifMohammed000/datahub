@@ -15,6 +15,7 @@ interface OrderData {
   internalStage: string;
   customerMessage: string;
   customerRefundStatus: string;
+  customerRefundRequestedAt?: string | null;
   supportReported?: boolean;
   supportReportedAt?: string | null;
   supportMessage?: string | null;
@@ -40,6 +41,8 @@ export default function OrderStatusPage() {
   const [supportNote, setSupportNote] = useState("");
   const [submittingSupport, setSubmittingSupport] = useState(false);
   const [supportFeedback, setSupportFeedback] = useState("");
+  const [requestingRefund, setRequestingRefund] = useState(false);
+  const [refundFeedback, setRefundFeedback] = useState("");
 
   const supportContact = normalizeSupportPhone();
 
@@ -104,6 +107,28 @@ export default function OrderStatusPage() {
       setSupportFeedback("Network error submitting support report.");
     } finally {
       setSubmittingSupport(false);
+    }
+  };
+
+  const handleRequestRefund = async () => {
+    if (!order) return;
+    setRequestingRefund(true);
+    setRefundFeedback("");
+    try {
+      const res = await fetch(`/api/orders/${order.reference}/refund`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      setRefundFeedback(
+        data.message || data.error || (res.ok ? "Refund request submitted." : "Could not request refund.")
+      );
+      await fetchStatus();
+    } catch {
+      setRefundFeedback("Network error submitting refund request.");
+    } finally {
+      setRequestingRefund(false);
     }
   };
 
@@ -179,6 +204,22 @@ export default function OrderStatusPage() {
           {order.supportReported && (
             <span className="inline-block text-xs font-bold px-3 py-1 rounded-full bg-blue-100 text-blue-800 border border-blue-300">
               {order.supportResolvedAt ? "Support Resolved ✓" : "Support Notified ✓"}
+            </span>
+          )}
+
+          {order.customerRefundStatus === "REQUESTED" && (
+            <span className="inline-block text-xs font-bold px-3 py-1 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
+              Refund Requested (Awaiting Approval)
+            </span>
+          )}
+          {order.customerRefundStatus === "PENDING" && (
+            <span className="inline-block text-xs font-bold px-3 py-1 rounded-full bg-blue-100 text-blue-800 border border-blue-300">
+              Refund Approved (Processing)
+            </span>
+          )}
+          {order.customerRefundStatus === "REFUNDED" && (
+            <span className="inline-block text-xs font-bold px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
+              Refunded ✓
             </span>
           )}
         </div>
@@ -315,6 +356,43 @@ export default function OrderStatusPage() {
               {supportFeedback && (
                 <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-blue-800 text-xs font-semibold">
                   {supportFeedback}
+                </div>
+              )}
+
+              {refundFeedback && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold">
+                  {refundFeedback}
+                </div>
+              )}
+
+              {order.internalStage === "FAILED" && (
+                <div className="space-y-2">
+                  {order.customerRefundStatus === "REQUESTED" ? (
+                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold">
+                      Refund request submitted{order.customerRefundRequestedAt ? ` (${formatGhanaDateTime(order.customerRefundRequestedAt)})` : ""} — waiting for admin approval.
+                    </div>
+                  ) : order.customerRefundStatus === "PENDING" ? (
+                    <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-xs font-semibold">
+                      Your refund has been approved and is currently being processed.
+                    </div>
+                  ) : order.customerRefundStatus === "REFUNDED" ? (
+                    <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+                      Your payment has been refunded.
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleRequestRefund}
+                      disabled={requestingRefund}
+                      className="min-h-[44px] w-full px-4 py-2.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-extrabold transition-colors disabled:opacity-50"
+                    >
+                      {requestingRefund
+                        ? "Submitting Refund Request..."
+                        : order.customerRefundStatus === "FAILED"
+                        ? "Retry Refund Request"
+                        : "Request Refund"}
+                    </button>
+                  )}
                 </div>
               )}
 

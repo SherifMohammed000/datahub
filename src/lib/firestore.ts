@@ -18,7 +18,7 @@ export type OrderStatus =
   | "FAILED"
   | "CANCELLED";
 
-export type CustomerRefundStatus = "NONE" | "PENDING" | "REFUNDED" | "FAILED";
+export type CustomerRefundStatus = "NONE" | "REQUESTED" | "PENDING" | "REFUNDED" | "FAILED";
 export type ProviderRefundStatus = "NONE" | "REFUNDED" | "FAILED";
 
 export interface UserRecord {
@@ -90,6 +90,8 @@ export interface OrderRecord {
   deliveryAttempts: number;
   customerRefundStatus: CustomerRefundStatus;
   customerRefundReference: string | null;
+  customerRefundRequestedAt?: string | null;
+  customerRefundReason?: string | null;
   providerRefundStatus: ProviderRefundStatus;
   needsAdminAttention: boolean;
   isStuck: boolean;
@@ -776,6 +778,7 @@ function normalizeOrderRecord(raw: OrderRecord): OrderRecord {
     fulfilledAt: toIsoOrNull(raw.fulfilledAt),
     purchaseSmsSentAt: toIsoOrNull(raw.purchaseSmsSentAt),
     deliverySmsSentAt: toIsoOrNull(raw.deliverySmsSentAt),
+    customerRefundRequestedAt: toIsoOrNull(raw.customerRefundRequestedAt),
     supportReportedAt: toIsoOrNull(raw.supportReportedAt),
     supportResolvedAt: toIsoOrNull(raw.supportResolvedAt),
     logs,

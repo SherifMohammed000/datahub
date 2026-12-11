@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAdmin } from "@/lib/admin-auth";
 import { getAdminOrders, getOrderByReference, flagStuckOrders } from "@/lib/firestore";
-import { parseTimestamp } from "@/lib/format";
 import {
   fulfillOrder,
   markCustomerManuallyRefunded,
@@ -11,8 +10,6 @@ import {
   resolveOrderSupportReport,
   syncOrderStatusFromProvider,
 } from "@/lib/order-service";
-
-const ADMIN_REFUND_WAIT_MS = 30 * 60_000;
 
 export const dynamic = "force-dynamic";
 
@@ -55,6 +52,8 @@ export async function GET(req: NextRequest) {
         dataProvider: o.dataProvider,
         customerRefundStatus: o.customerRefundStatus,
         customerRefundReference: o.customerRefundReference,
+        customerRefundRequestedAt: o.customerRefundRequestedAt ?? null,
+        customerRefundReason: o.customerRefundReason ?? null,
         providerRefundStatus: o.providerRefundStatus,
         needsAdminAttention: o.needsAdminAttention,
         isStuck: o.isStuck,
@@ -79,8 +78,10 @@ export async function GET(req: NextRequest) {
 /**
  * POST /api/admin/orders
  * Supported actions:
- * - "refund_customer": Refund paid undelivered order (> 30m) via payment gateway
- * - "mark_customer_refunded": Record manual MoMo refund for paid undelivered order (> 30m)
+ * - "refund_customer": Admin approval to refund a paid, FAILED order requested by customer via gateway
+ * - "mark_customer_refunded": Admin approval to mark a paid, FAILED order manually refunded (e.g. direct MoMo)
+ * - "check_status": Poll provider status for an in-flight order
+ * - "retry_fulfillment": Retry fulfillment for a paid failed/queued order
  * - "resolve_support": Mark customer's non-delivery support report as resolved
  * - "resend_purchase_sms" / "resend_delivery_sms": Send or resend customer SMS via mNotify
  */
@@ -103,27 +104,32 @@ export async function POST(req: NextRequest) {
       if (!order) {
         return NextResponse.json({ success: false, message: "Order not found" }, { status: 404 });
       }
-      if (!order.paidAt) {
+      if (!order.paidAt || !order.gatewayReference) {
         return NextResponse.json(
           { success: false, message: "Order has no confirmed payment to refund." },
           { status: 400 }
         );
       }
-      if (order.status === "DELIVERED") {
-        return NextResponse.json(
-          { success: false, message: "Delivered orders cannot be refunded." },
-          { status: 400 }
-        );
-      }
-      const paidMs =
-        parseTimestamp(order.paidAt)?.getTime() ??
-        parseTimestamp(order.createdAt)?.getTime() ??
-        0;
-      if (!paidMs || Date.now() - paidMs < ADMIN_REFUND_WAIT_MS) {
+      if (order.status !== "FAILED") {
         return NextResponse.json(
           {
             success: false,
-            message: "Refund is only enabled after an order remains undelivered for 30+ minutes.",
+            message: "Refund approval is only allowed when order delivery status is FAILED.",
+          },
+          { status: 400 }
+        );
+      }
+      if (order.customerRefundStatus === "REFUNDED") {
+        return NextResponse.json(
+          { success: false, message: "Customer has already been refunded." },
+          { status: 400 }
+        );
+      }
+      if (order.customerRefundStatus !== "REQUESTED" && order.customerRefundStatus !== "FAILED") {
+        return NextResponse.json(
+          {
+            success: false,
+            message: "Customer must click Request Refund first before admin can approve it.",
           },
           { status: 400 }
         );
@@ -133,11 +139,15 @@ export async function POST(req: NextRequest) {
         action === "refund_customer"
           ? await refundCustomerViaGateway(
               ref,
-              reason ? String(reason) : "Not delivered after 30 minutes"
+              reason
+                ? String(reason)
+                : order.customerRefundReason || "Admin approved refund for failed delivery"
             )
           : await markCustomerManuallyRefunded(
               ref,
-              reason ? String(reason) : "Manual customer refund after 30+ minutes"
+              reason
+                ? String(reason)
+                : order.customerRefundReason || "Admin approved manual refund for failed delivery"
             );
 
       return NextResponse.json(

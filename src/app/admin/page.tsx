@@ -4,7 +4,7 @@ import { useEffect, useState, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import ChangePasswordModal from "@/components/ChangePasswordModal";
-import { formatGhanaDateTime, formatGhanaShortDateTime, parseTimestamp } from "@/lib/format";
+import { formatGhanaDateTime, formatGhanaShortDateTime } from "@/lib/format";
 
 interface AdminOrder {
   id: string;
@@ -29,6 +29,8 @@ interface AdminOrder {
   dataProvider: string;
   customerRefundStatus?: string;
   customerRefundReference?: string | null;
+  customerRefundRequestedAt?: string | null;
+  customerRefundReason?: string | null;
   providerRefundStatus?: string;
   needsAdminAttention?: boolean;
   isStuck?: boolean;
@@ -62,14 +64,10 @@ function getOrderStatusBadge(o: AdminOrder) {
   };
 }
 
-function isEligibleForAdminRefund(o: AdminOrder, nowMs: number): boolean {
+function isRefundApprovalPending(o: AdminOrder): boolean {
   if (!o.paidAt) return false;
-  if (o.status === "DELIVERED") return false;
-  if (o.customerRefundStatus === "REFUNDED") return false;
-  const refMs =
-    parseTimestamp(o.paidAt)?.getTime() ?? parseTimestamp(o.createdAt)?.getTime();
-  if (!refMs) return false;
-  return nowMs - refMs >= 30 * 60_000;
+  if (o.status !== "FAILED") return false;
+  return o.customerRefundStatus === "REQUESTED" || o.customerRefundStatus === "FAILED";
 }
 
 interface AdminBundle {
@@ -169,12 +167,6 @@ export default function AdminDashboardPage() {
   const [actionFeedback, setActionFeedback] = useState<string>("");
   const [selectedOrderLogs, setSelectedOrderLogs] = useState<AdminOrder | null>(null);
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
-  useEffect(() => {
-    const t = setInterval(() => setNowMs(Date.now()), 30_000);
-    return () => clearInterval(t);
-  }, []);
 
   // Bundles state
   const [bundles, setBundles] = useState<AdminBundle[]>([]);
@@ -818,27 +810,32 @@ export default function AdminDashboardPage() {
                             {o.providerOrderNumber || o.providerReference || "—"}
                           </td>
                           <td className="px-4 py-3.5 text-right whitespace-nowrap space-x-1.5">
-                            {isEligibleForAdminRefund(o, nowMs) && (
+                            {isRefundApprovalPending(o) && (
                               <>
                                 <button
                                   type="button"
                                   onClick={() => runOrderAction(o.reference, "refund_customer")}
                                   disabled={actionBusyId === `${o.reference}:refund_customer`}
-                                  title="Refund paid order (> 30m undelivered) via Paystack"
+                                  title="Approve customer refund request via Paystack"
                                   className="min-h-[36px] px-2.5 py-1 bg-red-600 hover:bg-red-700 text-white font-bold rounded-lg disabled:opacity-50"
                                 >
-                                  Refund
+                                  Approve Refund
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => runOrderAction(o.reference, "mark_customer_refunded")}
                                   disabled={actionBusyId === `${o.reference}:mark_customer_refunded`}
-                                  title="Mark refunded after manual MoMo transfer"
+                                  title="Approve and mark refunded after manual MoMo transfer"
                                   className="min-h-[36px] px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold rounded-lg disabled:opacity-50"
                                 >
                                   Mark Refunded
                                 </button>
                               </>
+                            )}
+                            {o.customerRefundStatus === "REQUESTED" && (
+                              <span className="inline-block text-[10px] font-bold px-2 py-1 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                                Refund Req
+                              </span>
                             )}
                             {o.customerRefundStatus === "REFUNDED" && (
                               <span className="inline-block text-[10px] font-bold px-2 py-1 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
@@ -945,13 +942,20 @@ export default function AdminDashboardPage() {
                     )}
 
                     {o.customerRefundStatus && o.customerRefundStatus !== "NONE" && (
-                      <div className="p-2 bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] rounded-xl font-bold">
+                      <div className={`p-2 border text-[11px] rounded-xl font-bold ${
+                        o.customerRefundStatus === "REQUESTED"
+                          ? "bg-amber-50 border-amber-200 text-amber-900"
+                          : o.customerRefundStatus === "FAILED"
+                          ? "bg-red-50 border-red-200 text-red-800"
+                          : "bg-emerald-50 border-emerald-200 text-emerald-800"
+                      }`}>
                         Customer Refund: {o.customerRefundStatus}
+                        {o.customerRefundStatus === "REQUESTED" ? " (Needs Approval)" : ""}
                       </div>
                     )}
 
                     <div className="flex flex-wrap gap-2">
-                      {isEligibleForAdminRefund(o, nowMs) && (
+                      {isRefundApprovalPending(o) && (
                         <>
                           <button
                             type="button"
@@ -959,7 +963,7 @@ export default function AdminDashboardPage() {
                             disabled={actionBusyId === `${o.reference}:refund_customer`}
                             className="min-h-[44px] flex-1 px-3 py-2 bg-red-600 text-white rounded-xl text-xs font-bold disabled:opacity-50"
                           >
-                            Refund Customer
+                            Approve Refund
                           </button>
                           <button
                             type="button"
@@ -1637,6 +1641,11 @@ export default function AdminDashboardPage() {
                                 SUPPORT REPORT
                               </span>
                             )}
+                            {o.customerRefundStatus === "REQUESTED" && (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-extrabold">
+                                REFUND REQUESTED
+                              </span>
+                            )}
                           </div>
                           <p className="text-slate-600">
                             {o.network} • {o.bundle} • {o.recipientPhone} • GH₵ {o.amountGhs.toFixed(2)}
@@ -1652,7 +1661,7 @@ export default function AdminDashboardPage() {
                         </div>
 
                         <div className="flex flex-wrap gap-2">
-                          {isEligibleForAdminRefund(o, nowMs) && (
+                          {isRefundApprovalPending(o) && (
                             <>
                               <button
                                 type="button"
@@ -1660,7 +1669,7 @@ export default function AdminDashboardPage() {
                                 disabled={actionBusyId === `${o.reference}:refund_customer`}
                                 className="min-h-[44px] px-3.5 py-2 bg-red-600 text-white rounded-xl font-bold disabled:opacity-50"
                               >
-                                Refund Customer
+                                Approve Refund
                               </button>
                               <button
                                 type="button"
@@ -1938,7 +1947,7 @@ export default function AdminDashboardPage() {
                 )}
             </div>
 
-            {isEligibleForAdminRefund(selectedOrderLogs, nowMs) && (
+            {isRefundApprovalPending(selectedOrderLogs) && (
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
@@ -1946,7 +1955,7 @@ export default function AdminDashboardPage() {
                   disabled={actionBusyId === `${selectedOrderLogs.reference}:refund_customer`}
                   className="min-h-[44px] flex-1 px-3 py-2 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold disabled:opacity-50"
                 >
-                  Refund Customer (Paystack)
+                  Approve Refund (Paystack)
                 </button>
                 <button
                   type="button"

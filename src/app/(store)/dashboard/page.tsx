@@ -28,7 +28,10 @@ interface UserOrder {
   amountGhs: number;
   amountFormatted: string;
   status: string;
+  internalStage?: string;
   paidAt?: string | null;
+  customerRefundStatus?: string;
+  customerRefundRequestedAt?: string | null;
   supportReported?: boolean;
   supportReportedAt?: string | null;
   supportMessage?: string | null;
@@ -51,6 +54,7 @@ export default function UserDashboardPage() {
   const [supportNote, setSupportNote] = useState("");
   const [submittingSupport, setSubmittingSupport] = useState(false);
   const [supportFeedback, setSupportFeedback] = useState("");
+  const [requestingRefundRef, setRequestingRefundRef] = useState<string | null>(null);
   const supportContact = normalizeSupportPhone();
 
   const fetchData = useCallback(async () => {
@@ -112,6 +116,27 @@ export default function UserDashboardPage() {
       setSupportFeedback("Network error submitting support report.");
     } finally {
       setSubmittingSupport(false);
+    }
+  };
+
+  const handleRequestRefund = async (orderRef: string) => {
+    setRequestingRefundRef(orderRef);
+    setSupportFeedback("");
+    try {
+      const res = await fetch(`/api/orders/${orderRef}/refund`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      setSupportFeedback(
+        data.message || data.error || (res.ok ? "Refund request submitted." : "Refund request failed.")
+      );
+      await fetchData();
+    } catch {
+      setSupportFeedback("Network error submitting refund request.");
+    } finally {
+      setRequestingRefundRef(null);
     }
   };
 
@@ -364,6 +389,30 @@ export default function UserDashboardPage() {
                           </span>
                         </td>
                         <td className="px-4 py-3.5 text-right whitespace-nowrap space-x-2">
+                          {Boolean(o.paidAt) &&
+                            (o.internalStage ? o.internalStage === "FAILED" : isFailed) &&
+                            (o.customerRefundStatus === "REQUESTED" ? (
+                              <span className="inline-flex items-center min-h-[36px] text-[11px] font-bold px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800 border border-amber-200">
+                                Refund Requested
+                              </span>
+                            ) : o.customerRefundStatus === "PENDING" ? (
+                              <span className="inline-flex items-center min-h-[36px] text-[11px] font-bold px-2.5 py-1 rounded-lg bg-blue-100 text-blue-800 border border-blue-200">
+                                Refund Processing
+                              </span>
+                            ) : o.customerRefundStatus === "REFUNDED" ? (
+                              <span className="inline-flex items-center min-h-[36px] text-[11px] font-bold px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                Refunded ✓
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleRequestRefund(o.reference)}
+                                disabled={requestingRefundRef === o.reference}
+                                className="inline-flex items-center min-h-[36px] text-xs font-bold px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white disabled:opacity-50"
+                              >
+                                {requestingRefundRef === o.reference ? "Requesting..." : "Request Refund"}
+                              </button>
+                            ))}
                           {Boolean(o.paidAt) && !isDelivered && (
                             <button
                               type="button"
@@ -444,6 +493,30 @@ export default function UserDashboardPage() {
                         {formatGhanaDateTime(o.createdAt)}
                       </span>
                       <div className="flex flex-wrap items-center gap-2">
+                        {Boolean(o.paidAt) &&
+                          (o.internalStage ? o.internalStage === "FAILED" : isFailed) &&
+                          (o.customerRefundStatus === "REQUESTED" ? (
+                            <span className="min-h-[44px] inline-flex items-center text-xs font-bold px-3 py-1 rounded-lg bg-amber-100 text-amber-800 border border-amber-200">
+                              Refund Requested
+                            </span>
+                          ) : o.customerRefundStatus === "PENDING" ? (
+                            <span className="min-h-[44px] inline-flex items-center text-xs font-bold px-3 py-1 rounded-lg bg-blue-100 text-blue-800 border border-blue-200">
+                              Refund Processing
+                            </span>
+                          ) : o.customerRefundStatus === "REFUNDED" ? (
+                            <span className="min-h-[44px] inline-flex items-center text-xs font-bold px-3 py-1 rounded-lg bg-emerald-100 text-emerald-800 border border-emerald-200">
+                              Refunded ✓
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleRequestRefund(o.reference)}
+                              disabled={requestingRefundRef === o.reference}
+                              className="min-h-[44px] inline-flex items-center text-xs font-bold px-3 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white disabled:opacity-50"
+                            >
+                              {requestingRefundRef === o.reference ? "Requesting..." : "Request Refund"}
+                            </button>
+                          ))}
                         {Boolean(o.paidAt) && !isDelivered && (
                           <button
                             type="button"

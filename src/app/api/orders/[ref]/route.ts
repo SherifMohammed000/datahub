@@ -59,6 +59,7 @@ export async function GET(
         internalStage: order.status,
         customerMessage: order.customerMessage,
         customerRefundStatus: order.customerRefundStatus,
+        customerRefundRequestedAt: order.customerRefundRequestedAt ?? null,
         supportReported: Boolean(order.supportReported),
         supportReportedAt: order.supportReportedAt ?? null,
         supportMessage: order.supportMessage ?? null,

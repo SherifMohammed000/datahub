@@ -55,6 +55,7 @@ export async function GET() {
         o.status === "FAILED" ||
         o.status === "CANCELLED" ||
         o.status === "QUEUED" ||
+        o.customerRefundStatus === "REQUESTED" ||
         o.isStuck ||
         o.needsAdminAttention ||
         (Boolean(o.supportReported) && !o.supportResolvedAt)
